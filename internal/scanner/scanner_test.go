@@ -347,14 +347,17 @@ func TestScanHardlinkCountedOnce(t *testing.T) {
 
 func TestWorkerCountBounds(t *testing.T) {
 	n := workerCount(0)
-	if n < 2 || n > 32 {
-		t.Fatalf("workerCount=%d want in [2,32]", n)
+	if n < 2 || n > 64 {
+		t.Fatalf("workerCount=%d want in [2,64]", n)
 	}
 	if got := workerCount(1); got != 1 {
 		t.Fatalf("workerCount(1)=%d want 1", got)
 	}
-	if got := workerCount(100); got != 64 {
-		t.Fatalf("workerCount(100)=%d want 64", got)
+	if got := workerCount(100); got != 100 {
+		t.Fatalf("workerCount(100)=%d want 100", got)
+	}
+	if got := workerCount(1000); got != 128 {
+		t.Fatalf("workerCount(1000)=%d want 128", got)
 	}
 }
 
