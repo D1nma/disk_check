@@ -96,6 +96,25 @@ assert_false "_fake_install nosums"  "install.sh: échoue si SHA256SUMS est indi
 assert_false "_fake_install noentry" "install.sh: échoue si aucune somme ne correspond au binaire"
 assert_true  "_fake_install ok"      "install.sh: installe quand la somme correspond"
 
+_test_report_name_collision() (
+    local sandbox report
+    sandbox=$(mktemp -d) || return 1
+    trap 'rm -rf -- "$sandbox"' EXIT
+    TEMP_ROOT="$sandbox/tmp"
+    REPORT_DIR="$sandbox/reports"
+    mkdir "$TEMP_ROOT" || return 1
+    date() { echo 2026-12-13_23-00-00; }
+    print_summary() { printf '%s\n' "$CURRENT_DIR"; }
+    CURRENT_DIR=/project-a/data
+    generate_report_file || return 1
+    CURRENT_DIR=/project-b/data
+    generate_report_file || return 1
+    local -a reports=("$REPORT_DIR"/Report_data_2026-12-13_23-00-00*.txt)
+    [[ ${#reports[@]} -eq 2 ]] || return 1
+    [[ $(cat -- "${reports[@]}" | LC_ALL=C sort) == $'/project-a/data\n/project-b/data' ]]
+)
+assert_true '_test_report_name_collision' "generate_report_file: deux rapports de même nom et horodatage restent distincts"
+
 echo "Running tests for is_integer..."
 assert_true "is_integer 123" "is_integer: positive integer"
 assert_true "is_integer 0" "is_integer: zero"

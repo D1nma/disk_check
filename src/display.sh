@@ -133,7 +133,6 @@ generate_report_file() {
   timestamp=$(date '+%Y-%m-%d_%H-%M-%S')
   safe_name=$(basename -- "$CURRENT_DIR" | tr -cd '[:alnum:]_-')
   [[ -z "$safe_name" ]] && safe_name="root"
-  report_file="${REPORT_DIR}/Report_${safe_name}_${timestamp}.txt"
 
   local tmp_report staged_report
   # Générer d'abord le rapport hors du périmètre potentiellement scanné pour
@@ -156,7 +155,13 @@ generate_report_file() {
 
   rm -f -- "$tmp_report"
 
-  mv -f -- "$staged_report" "$report_file" || { rm -f -- "$staged_report"; die "impossible d'écrire le rapport '$report_file'"; }
+  # Deux chemins de même nom peuvent être scannés dans la même seconde.
+  # Réutiliser le suffixe unique du staging distingue aussi les exécutions concurrentes.
+  report_file="${REPORT_DIR}/Report_${safe_name}_${timestamp}_${staged_report##*.}.txt"
+  if ! mv -n -- "$staged_report" "$report_file" || [[ -e "$staged_report" ]]; then
+    rm -f -- "$staged_report"
+    die "impossible d'écrire le rapport '$report_file'"
+  fi
 
   LAST_WARNING="rapport créé : $report_file"
 }
