@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/D1nma/disk_check/internal/scanner"
 )
 
 func runCLI(t *testing.T, args ...string) (int, string, string) {
@@ -118,5 +120,59 @@ func TestReportWritesFile(t *testing.T) {
 	files, _ := filepath.Glob(filepath.Join(outDir, "Report_*.txt"))
 	if len(files) != 1 {
 		t.Fatalf("report files: %v", files)
+	}
+}
+
+// A crafted import must not steer --report outside --report-dir through the
+// de_host metadata: it is part of the report file name.
+func TestReportImportHostCannotEscapeReportDir(t *testing.T) {
+	t.Setenv("DISK_EXPLORER_STATE_DIR", t.TempDir())
+	t.Setenv("DISK_EXPLORER_NO_UPDATE", "1")
+	base := t.TempDir()
+	reportDir := filepath.Join(base, "reports")
+	importFile := filepath.Join(base, "scan.json")
+	payload := `[1,2,{"progname":"x","de_host":"x/../../pwn"},[{"name":"/var","dsize":4096},{"name":"f","dsize":1}]]`
+	if err := os.WriteFile(importFile, []byte(payload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLI(t, "--import", importFile, "--report", "--report-dir", reportDir)
+	if code != exitOK {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	inside, _ := filepath.Glob(filepath.Join(reportDir, "Report_*.txt"))
+	if len(inside) != 1 {
+		t.Fatalf("reports inside report dir: %v (stdout %q)", inside, out)
+	}
+	outside, _ := filepath.Glob(filepath.Join(base, "*.txt"))
+	if len(outside) != 0 {
+		t.Fatalf("report escaped report dir: %v", outside)
+	}
+}
+
+func TestReportSafeNameAndNoOverwrite(t *testing.T) {
+	src := &source{
+		res:      scanner.ScanProgress{Root: &scanner.Node{Name: "/var", IsDir: true}},
+		host:     strings.Repeat("a/", 200),
+		imported: true,
+	}
+	if safe := reportSafeName(src); len(safe) > 80 || strings.ContainsAny(safe, "/.") {
+		t.Fatalf("unsafe report name %q", safe)
+	}
+	cfg := &config{reportDir: t.TempDir(), topN: 20}
+	first, err := writeReport(cfg, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := writeReport(cfg, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatalf("second report overwrote the first: %s", first)
+	}
+	for _, path := range []string{first, second} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

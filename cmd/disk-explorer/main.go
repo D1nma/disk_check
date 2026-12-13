@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/D1nma/disk_check/internal/annotate"
 	"github.com/D1nma/disk_check/internal/display"
@@ -506,6 +507,13 @@ func exitFor(res scanner.ScanProgress) int {
 // writeAtomic writes a file through a temporary file in the same directory
 // and a rename, so readers (node_exporter, cron jobs) never see half a file.
 func writeAtomic(path string, write func(io.Writer) error) error {
+	return writeAtomicMode(path, write, false)
+}
+
+// writeAtomicMode is writeAtomic; with exclusive, the final step links the
+// temporary file into place instead of renaming over path, so it fails with
+// os.ErrExist rather than replacing a file that is already there.
+func writeAtomicMode(path string, write func(io.Writer) error, exclusive bool) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
@@ -527,6 +535,9 @@ func writeAtomic(path string, write func(io.Writer) error) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if exclusive {
+		return os.Link(tmp.Name(), path)
 	}
 	return os.Rename(tmp.Name(), path)
 }
@@ -596,20 +607,70 @@ func writeReport(cfg *config, src *source) (string, error) {
 	if err := os.MkdirAll(cfg.reportDir, 0o755); err != nil {
 		return "", err
 	}
-	safeName := filepath.Base(src.res.Root.Path())
-	if safeName == "" || safeName == "." || safeName == "/" {
-		safeName = "root"
-	}
-	if src.imported && src.host != "" {
-		safeName = src.host + "_" + safeName
-	}
+	safeName := reportSafeName(src)
 	ts := time.Now().Format("2006-01-02_15-04-05")
-	reportPath := filepath.Join(cfg.reportDir, fmt.Sprintf("Report_%s_%s.txt", safeName, ts))
-	err := writeAtomic(reportPath, func(w io.Writer) error {
+	write := func(w io.Writer) error {
 		display.Summary(w, summaryData(src, cfg))
 		return nil
-	})
-	return reportPath, err
+	}
+	// The timestamp has one-second resolution: two reports for the same root
+	// (or the same fleet host twice) in one second must not overwrite each
+	// other. Link into place exclusively and take the next suffix on a clash.
+	for i := 1; ; i++ {
+		name := fmt.Sprintf("Report_%s_%s.txt", safeName, ts)
+		if i > 1 {
+			name = fmt.Sprintf("Report_%s_%s-%d.txt", safeName, ts, i)
+		}
+		reportPath := filepath.Join(cfg.reportDir, name)
+		err := writeAtomicMode(reportPath, write, true)
+		switch {
+		case err == nil:
+			return reportPath, nil
+		case errors.Is(err, os.ErrExist):
+			continue
+		case errors.Is(err, syscall.EPERM), errors.Is(err, syscall.ENOTSUP):
+			// Filesystem without hard links: fall back to rename, but only
+			// onto a name that is still free.
+			if _, serr := os.Lstat(reportPath); serr == nil {
+				continue
+			}
+			return reportPath, writeAtomic(reportPath, write)
+		default:
+			return reportPath, err
+		}
+	}
+}
+
+// reportSafeName builds the variable part of a report file name. The root
+// name and, for an imported tree, the host come from the export file, so
+// they are untrusted: a host such as "x/../../pwn" must not let the report
+// escape --report-dir. Keep letters, digits, '_' and '-', replace anything
+// else (path separators, dots, controls) with '_', and cap the length so a
+// long host cannot push the file name past filesystem limits.
+func reportSafeName(src *source) string {
+	name := filepath.Base(src.res.Root.Path())
+	if name == "" || name == "." || name == "/" {
+		name = "root"
+	}
+	if src.imported && src.host != "" {
+		name = src.host + "_" + name
+	}
+	var b strings.Builder
+	for _, r := range name {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+		if b.Len() >= 80 {
+			break
+		}
+	}
+	safe := strings.Trim(b.String(), "_-")
+	if safe == "" {
+		return "root"
+	}
+	return safe
 }
 
 // runWhy scans the whole filesystem holding PATH (from its mount point,
