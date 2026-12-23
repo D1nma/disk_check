@@ -25,14 +25,18 @@ const maxErrors = 1000
 
 func workerCount(requested int) int {
 	if requested > 0 {
-		if requested > 64 {
-			return 64
+		if requested > 128 {
+			return 128
 		}
 		return requested
 	}
-	n := runtime.GOMAXPROCS(0) * 4
-	if n > 32 {
-		return 32
+	// Directory scans are I/O-bound: each worker spends most of its time
+	// blocked in open/getdents/fstatat, so the pool runs wider than the CPU
+	// count to keep the kernel pipeline full. Each worker holds at most one
+	// directory fd, so the pool size also bounds fd usage.
+	n := runtime.GOMAXPROCS(0) * 8
+	if n > 64 {
+		return 64
 	}
 	if n < 2 {
 		return 2
