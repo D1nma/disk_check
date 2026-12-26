@@ -96,7 +96,7 @@ bats tests/is_integer.bats --filter "is_integer: zero"
 
 ### Key Go design decisions
 
-**Parallel recursive scanner with post-scan aggregation.** `scanner.Scan()` performs a high-performance parallel walk of the entire filesystem. It builds a bidirectional tree in memory. Size and count aggregation is performed in a fast post-scan pass to minimize mutex contention. Workers grow on demand when the queue fills, capped at `GOMAXPROCS×4` (32) by default; `--scan-workers` allows 1–64. Linux listing is zero-copy (raw getdents64 parsing, slab-interned names, direct newfstatat), and filesystem types are inherited from `/proc/self/mountinfo` except at mount roots.
+**Parallel recursive scanner with post-scan aggregation.** `scanner.Scan()` performs a high-performance parallel walk of the entire filesystem. It builds a bidirectional tree in memory. Size and count aggregation is performed in a fast post-scan pass to minimize mutex contention. Workers grow on demand when the queue fills, capped at `GOMAXPROCS×8` (64) by default. `--scan-workers` allows 1–64. Both modes also respect the available file descriptor budget. Linux listing is zero-copy (raw getdents64 parsing, slab-interned names, direct newfstatat), and filesystem types are inherited from `/proc/self/mountinfo` except at mount roots.
 
 **Errors are part of the result.** A missing/unreadable root ends the scan with `ScanProgress.Err` (the TUI quits with the message, CLI exits 1). Unreadable directories (or entries failing `fstatat` with anything but `ENOENT`) get `FlagUnreadable`, ancestors `FlagPartial`; they are listed in `Errors` and make non-interactive modes exit 2.
 
