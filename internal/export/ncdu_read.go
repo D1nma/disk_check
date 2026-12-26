@@ -55,9 +55,10 @@ func readNcdu(r io.Reader, tokensOnly bool) (*scanner.Node, Meta, error) {
 	if strings.HasPrefix(string(head), "\xef\xbb\xbf") { // UTF-8 byte order mark
 		_, _ = br.Discard(3)
 	}
-	p := &ncduReader{dec: json.NewDecoder(documentReader{br}), seen: make(map[inodeKey]struct{}), tokensOnly: tokensOnly}
+	input := &documentReader{r: br}
+	p := &ncduReader{dec: json.NewDecoder(input), seen: make(map[inodeKey]struct{}), tokensOnly: tokensOnly}
 	p.dec.UseNumber()
-	root, meta, err := p.read(br)
+	root, meta, err := p.read(input)
 	if err != nil {
 		return nil, Meta{}, err
 	}
@@ -101,20 +102,23 @@ type ncduReader struct {
 	tokensOnly bool // tests: never peek, always take the token path
 }
 
-// documentReader is used only while parsing the outer array. Until its
+// Once the decoder has consumed the opening bracket and until the
 // closing bracket, EOF always means truncation. Preserve that distinction
 // before Decoder.More can turn EOF into a SyntaxError (Go 1.27).
-type documentReader struct{ r io.Reader }
+type documentReader struct {
+	r      io.Reader
+	inside bool
+}
 
-func (r documentReader) Read(b []byte) (int, error) {
+func (r *documentReader) Read(b []byte) (int, error) {
 	n, err := r.r.Read(b)
-	if err == io.EOF {
+	if r.inside && err == io.EOF {
 		err = io.ErrUnexpectedEOF
 	}
 	return n, err
 }
 
-func (p *ncduReader) read(input io.Reader) (*scanner.Node, Meta, error) {
+func (p *ncduReader) read(input *documentReader) (*scanner.Node, Meta, error) {
 	var meta Meta
 	t, err := p.dec.Token()
 	if err == io.EOF {
@@ -127,6 +131,7 @@ func (p *ncduReader) read(input io.Reader) (*scanner.Node, Meta, error) {
 		return nil, meta, p.formatErr("un export ncdu est un tableau JSON")
 	}
 
+	input.inside = true
 	major, err := p.integer("version majeure")
 	if err != nil {
 		return nil, meta, err
@@ -187,6 +192,7 @@ func (p *ncduReader) read(input io.Reader) (*scanner.Node, Meta, error) {
 	}
 	// The document is complete. Reject even an incomplete second value as
 	// trailing data, without decoding or buffering another JSON value.
+	input.inside = false
 	tail := bufio.NewReader(io.MultiReader(p.dec.Buffered(), input))
 	for {
 		c, err := tail.ReadByte()
