@@ -78,7 +78,8 @@ func listDir(lc *listCtx, path string, wantStat bool, fsHint int64, allowKern bo
 	}
 
 	if lc.dirent == nil {
-		lc.dirent = make([]byte, direntBufSize)
+		// Start small for a wide pool and grow only for busy directories.
+		lc.dirent = make([]byte, 16<<10)
 	}
 	ents := lc.entries[:0]
 	overflow := false
@@ -153,6 +154,9 @@ func listDir(lc *listCtx, path string, wantStat bool, fsHint int64, allowKern bo
 				overflow = true
 			}
 			ents = append(ents, e)
+		}
+		if len(lc.dirent) < direntBufSize && n >= len(lc.dirent)/2 {
+			lc.dirent = make([]byte, direntBufSize)
 		}
 	}
 	if overflow {

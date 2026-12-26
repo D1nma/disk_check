@@ -23,21 +23,37 @@ const RecentWindow = 24 * time.Hour
 // maxErrors caps ScanProgress.Errors; ErrorCount keeps the true total.
 const maxErrors = 1000
 
+// workerCount bounds the requested background concurrency. The task queue
+// can absorb short bursts even when the descriptor budget limits the pool.
 func workerCount(requested int) int {
 	if requested > 0 {
-		if requested > 64 {
-			return 64
-		}
-		return requested
+		return min(requested, 64)
 	}
-	n := runtime.GOMAXPROCS(0) * 4
-	if n > 32 {
-		return 32
+	return min(runtime.GOMAXPROCS(0)*8, 64)
+}
+
+// availableWorkers takes a snapshot once per scan. Keep room for the root
+// worker (which can also process overflow), the runtime and concurrent I/O.
+// This is a budget, not a guarantee against other users of the process FD table.
+func availableWorkers(target int) int {
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		return min(target, 16)
 	}
-	if n < 2 {
-		return 2
+	path := "/dev/fd"
+	if runtime.GOOS == "linux" {
+		path = "/proc/self/fd"
 	}
-	return n
+	used := 8 // conservative estimate if the descriptor directory is unavailable
+	if entries, err := os.ReadDir(path); err == nil {
+		used = len(entries)
+	}
+	const spare = 8
+	reserved := uint64(used + spare)
+	if uint64(limit.Cur) <= reserved {
+		return 1
+	}
+	return int(min(uint64(target), uint64(limit.Cur)-reserved))
 }
 
 type dirTask struct {
@@ -80,7 +96,12 @@ type nodeArena struct {
 
 func (a *nodeArena) new() *Node {
 	if a.i >= len(a.cur) {
-		a.cur = make([]Node, 1024)
+		// Small branches often touch just a fraction of a full arena.
+		count := 1024
+		if a.cur == nil {
+			count = 256
+		}
+		a.cur = make([]Node, count)
 		a.i = 0
 	}
 	n := &a.cur[a.i]
@@ -182,7 +203,8 @@ func Scan(ctx context.Context, root string, opts ScanOptions) <-chan ScanProgres
 		var current atomic.Value
 		current.Store(abs)
 
-		nWorkers := workerCount(opts.Workers)
+		target := workerCount(opts.Workers)
+		nWorkers := availableWorkers(target)
 		branchThreshold := nWorkers / 2
 		if branchThreshold < 2 {
 			branchThreshold = 2
@@ -204,7 +226,7 @@ func Scan(ctx context.Context, root string, opts ScanOptions) <-chan ScanProgres
 			expected = opts.ExpectedHint
 		}
 
-		taskCh := make(chan dirTask, nWorkers*4)
+		taskCh := make(chan dirTask, target*4)
 		var taskWg sync.WaitGroup
 		var workerWg sync.WaitGroup
 		var activeWorkers atomic.Int32

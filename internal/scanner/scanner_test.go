@@ -346,9 +346,16 @@ func TestScanHardlinkCountedOnce(t *testing.T) {
 }
 
 func TestWorkerCountBounds(t *testing.T) {
-	n := workerCount(0)
-	if n < 2 || n > 32 {
-		t.Fatalf("workerCount=%d want in [2,32]", n)
+	previous := runtime.GOMAXPROCS(0)
+	defer runtime.GOMAXPROCS(previous)
+	for cpus, want := range map[int]int{1: 8, 2: 16, 4: 32, 8: 64, 16: 64} {
+		runtime.GOMAXPROCS(cpus)
+		if got := workerCount(0); got != want {
+			t.Fatalf("workerCount(0) with %d CPUs = %d, want %d", cpus, got, want)
+		}
+	}
+	if got := workerCount(64); got != 64 {
+		t.Fatalf("workerCount(64)=%d want 64", got)
 	}
 	if got := workerCount(1); got != 1 {
 		t.Fatalf("workerCount(1)=%d want 1", got)
