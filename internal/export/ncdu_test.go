@@ -361,6 +361,10 @@ func TestReadNcduErrors(t *testing.T) {
 		{"major 2", `[2,0,{},[{"name":"/"}]]`, ErrUnsupportedVersion},
 		{"major 0", `[0,1,{},[{"name":"/"}]]`, ErrUnsupportedVersion},
 		{"garbage", "hello world", ErrFormat},
+		{"number at EOF", "0", ErrFormat},
+		{"boolean at EOF", "true", ErrFormat},
+		{"null at EOF", "null", ErrFormat},
+		{"string at EOF", `"text"`, ErrFormat},
 		{"object", `{"name":"/"}`, ErrFormat},
 		{"only major", `[1]`, ErrFormat},
 		{"string major", `["1",2,{},[{"name":"/"}]]`, ErrFormat},
@@ -386,6 +390,10 @@ func TestReadNcduErrors(t *testing.T) {
 		{"scalar entry", `[1,2,{},[{"name":"/"},5]]`, ErrFormat},
 		{"scalar in subdir", `[1,2,{},[{"name":"/"},[{"name":"d"},"x"]]]`, ErrFormat},
 		{"trailing comma", `[1,2,{},[{"name":"/"},]]`, ErrFormat},
+		{"invalid escape", `[1,2,{},[{"name":"\q`, ErrFormat},
+		{"broken separator", `[1,2,{},[{"name":"/"},,`, ErrFormat},
+		{"malformed literal", `[1,2,{},[{"name":"/","read_error":trX`, ErrFormat},
+		{"incomplete second value", `[1,2,{},[{"name":"/"}]] "bad`, ErrFormat},
 		{"trailing data", `[1,2,{},[{"name":"/"}]] x`, ErrFormat},
 		{"second document", `[1,2,{},[{"name":"/"}]][1,2,{},[{"name":"/"}]]`, ErrFormat},
 		{"unbalanced", `[1,2,{},[{"name":"/"}]]]`, ErrFormat},
@@ -416,8 +424,8 @@ func TestReadNcduTruncated(t *testing.T) {
 	}
 	for name, doc := range docs {
 		end := bytes.LastIndexByte(doc, ']') // the rest is trailing whitespace
-		for _, r := range []readerCase{readers[0], readers[1], readers[4]} {
-			for i := 0; i < end; i++ {
+		for _, r := range readers {
+			for i := 0; i <= end; i++ {
 				root, _, err := r.read(doc[:i])
 				if !errors.Is(err, ErrTruncated) {
 					t.Fatalf("%s/%s: prefix %d (%q): err = %v, want ErrTruncated", name, r.name, i, doc[max(0, i-20):i], err)
@@ -433,7 +441,7 @@ func TestReadNcduTruncated(t *testing.T) {
 func TestReadNcduReaderError(t *testing.T) {
 	errBoom := errors.New("connexion perdue")
 	doc := []byte(ncduSample)
-	for _, cut := range []int{0, 10, len(doc) / 2} {
+	for _, cut := range []int{0, 1, 10, len(doc) / 2, len(doc)} {
 		r := io.MultiReader(bytes.NewReader(doc[:cut]), iotest.ErrReader(errBoom))
 		if _, _, err := ReadNcdu(r); !errors.Is(err, errBoom) {
 			t.Errorf("cut %d: err = %v, want the reader's error", cut, err)

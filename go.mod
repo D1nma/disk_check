@@ -2,6 +2,8 @@ module github.com/D1nma/disk_check
 
 go 1.25.0
 
+toolchain go1.27.5
+
 require (
 	github.com/aymanbagabas/go-osc52/v2 v2.0.1
 	github.com/charmbracelet/bubbletea v1.3.10

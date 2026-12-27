@@ -32,6 +32,8 @@ func testTree(t *testing.T) string {
 func TestUsageErrorsExit64(t *testing.T) {
 	for _, args := range [][]string{
 		{"--mode", "partiton", "."},
+		{"--scan-workers", "-1"},
+		{"--scan-workers", "65"},
 		{"--scan-workers", "99"},
 		{"--top", "0"},
 		{"--no-such-flag"},
@@ -39,6 +41,16 @@ func TestUsageErrorsExit64(t *testing.T) {
 	} {
 		if code, _, _ := runCLI(t, args...); code != exitUsage {
 			t.Errorf("%v: exit %d, want %d", args, code, exitUsage)
+		}
+	}
+}
+
+func TestScanWorkersCLI(t *testing.T) {
+	dir := testTree(t)
+	for _, n := range []string{"0", "1", "64"} {
+		code, _, stderr := runCLI(t, "--no-snapshot", "--scan-workers", n, "--json", dir)
+		if code != exitOK {
+			t.Errorf("--scan-workers %s: exit %d, stderr %s", n, code, stderr)
 		}
 	}
 }

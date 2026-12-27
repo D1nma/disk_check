@@ -6,7 +6,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CGO_ENABLED: 0
@@ -52,12 +52,18 @@ jobs:
 
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: 'go.mod'
           cache: true
+
+      - name: Verify active Go toolchain
+        run: |
+          expected="$(awk '$1 == "toolchain" { print $2 }' go.mod)"
+          go version
+          test "$(go env GOVERSION)" = "$expected"
 
       - name: Build binary
         env:
@@ -67,13 +73,16 @@ jobs:
           GOMIPS: ${{ matrix.gomips }}
           GOMIPS64: ${{ matrix.gomips64 }}
         run: |
-          VERSION="${{ github.ref_name }}"
+          VERSION="$GITHUB_REF_NAME"
+          [[ "$VERSION" =~ ^v[0-9][0-9A-Za-z._+-]*$ ]] || exit 1
           OUTPUT="disk-explorer-${{ matrix.goos }}-${{ matrix.goarch }}"
           go build -ldflags "-s -w -X main.version=${VERSION}" -o "${OUTPUT}" ./cmd/disk-explorer
+          expected="$(awk '$1 == "toolchain" { print $2 }' go.mod)"
+          test "$(go version -m "$OUTPUT" | awk 'NR == 1 { print $2 }')" = "$expected"
           sha256sum "${OUTPUT}" > "${OUTPUT}.sha256"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: disk-explorer-${{ matrix.goos }}-${{ matrix.goarch }}
           path: |
@@ -81,13 +90,15 @@ jobs:
             disk-explorer-${{ matrix.goos }}-${{ matrix.goarch }}.sha256
 
   release:
+    permissions:
+      contents: write
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist/
           merge-multiple: true
@@ -99,7 +110,7 @@ jobs:
           rm *.sha256
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: |
             dist/*

@@ -100,7 +100,7 @@ func parseArgs(args []string, stderr io.Writer) (*config, error) {
 	fs.IntVar(&cfg.treeDepth, "tree-depth", 3, "Profondeur max pour --tree")
 	fs.IntVar(&cfg.topN, "top", 20, "Nombre d'entrées dans --summary/--report/--json")
 	fs.StringVar(&cfg.reportDir, "report-dir", ".", "Dossier de sortie pour --report")
-	fs.IntVar(&cfg.scanWorkers, "scan-workers", 0, "Workers de scan max (0 = automatique, 1-64 = limite fixe)")
+	fs.IntVar(&cfg.scanWorkers, "scan-workers", 0, "Workers de scan max (0 = automatique, 1-64 = plafond, selon les descripteurs disponibles)")
 	fs.BoolVar(&cfg.noSnapshot, "no-snapshot", false, "N'enregistre pas d'instantané (historique de croissance)")
 	fs.BoolVar(&cfg.readOnly, "read-only", false, "TUI : interdit la suppression")
 	fs.StringVar(&cfg.exportFile, "export", "", "Écrit le scan au format JSON de ncdu (- = sortie standard)")
