@@ -2507,39 +2507,116 @@ remote_run_host() {
   printf '%d' "$rc" > "$status_file"
 }
 
+# Contenu d'un rapport distant : sortie de l'hôte, ou description de l'erreur SSH.
+remote_report_content() {
+  local kind="$1" source="$2" host="${3:-}" rc="${4:-}"
+  if [[ "$kind" == Error ]]; then
+    printf 'ERREUR SSH — hôte : %s — code retour : %d\n' "$host" "$rc"
+    printf 'Script transmis   : %s\n' "$_SCRIPT_SELF"
+    printf '%s\n' '--- STDERR ---'
+    cat "$source" 2>/dev/null || true
+  else
+    cat -- "$source"
+  fi
+}
+
+# Copie sans lien physique. noclobber crée la cible avec O_EXCL : elle n'écrase
+# jamais un fichier existant. Retour : 0 = publié, 10 = cible non créée,
+# 20 = cible créée mais copie échouée (la copie partielle est supprimée).
+remote_copy_noclobber() {
+  (
+    set -o noclobber
+    umask 077
+    status=10
+    {
+      if cat -- "$1"; then
+        status=0
+      else
+        status=20
+      fi
+      exit "$status"
+    } 2>/dev/null > "$2"
+    exit "$status"
+  )
+  local rc=$?
+  if (( rc == 20 )); then
+    rm -f -- "$2"
+  fi
+  return "$rc"
+}
+
 # ---------------------------------------------------------------------------
-# remote_unique_report_path KIND SAFE_HOST TIMESTAMP
-#   Choisit un nom de rapport distant libre. L'horodatage n'a qu'une
-#   résolution d'une seconde, et deux hôtes distincts peuvent donner le même
-#   nom sûr (h1:22 et h1@22 -> h1_22) : sans suffixe, un rapport en écrase un
-#   autre. Même principe que generate_report_file : staging mktemp dans le
-#   dossier des rapports, puis nom final suffixé par la partie unique et
-#   publication par lien physique (échoue si le nom existe déjà).
+# remote_publish_report KIND SAFE_HOST TIMESTAMP SOURCE [HOST RC]
+#   Écrit le contenu dans un fichier de staging, puis le publie sous un nom
+#   libre et affiche ce nom. L'horodatage n'a qu'une résolution d'une seconde,
+#   et deux hôtes distincts peuvent donner le même nom sûr (h1:22 et h1@22).
+#   Publication par lien physique, sinon par copie exclusive (vfat, exFAT,
+#   certains montages SMB/NFS). Si tout échoue, le rapport reste dans le
+#   fichier de staging et un avertissement indique son chemin.
 # ---------------------------------------------------------------------------
-remote_unique_report_path() {
+remote_publish_report() {
   local kind="$1" safe_host="$2" ts="$3"
-  local staged candidate n=1
-  staged=$(mktemp -- "${REMOTE_REPORT_DIR}/.${kind}_${safe_host}_${ts}.stage.XXXXXX" 2>/dev/null)     || { printf '%s/%s_%s_%s_%s_%s.txt' "$REMOTE_REPORT_DIR" "$kind" "$safe_host" "$ts" "$$" "$RANDOM"; return; }
-  : > "$staged"
-  while :; do
-    if (( n == 1 )); then
-      candidate="${REMOTE_REPORT_DIR}/${kind}_${safe_host}_${ts}_${staged##*.}.txt"
+  shift 3
+  local staged candidate n=1 copy_rc backup=""
+  local prefix="${kind}_${safe_host}_${ts}"
+
+  if ! staged=$(mktemp -- "${REMOTE_REPORT_DIR}/.${prefix}.stage.XXXXXX" 2>/dev/null); then
+    if ! staged=$(mktemp "${TMPDIR:-/tmp}/.${prefix}.stage.XXXXXX" 2>/dev/null); then
+      printf 'ATTENTION : impossible de sauvegarder le rapport de %s. Contenu :\n' "$safe_host" >&2
+      remote_report_content "$kind" "$@" >&2
+      printf '%s' "(non enregistré)"
+      return 0
+    fi
+  fi
+
+  if ! remote_report_content "$kind" "$@" > "$staged" 2>/dev/null; then
+    # Disque plein ou dossier inutilisable : essayer de sauver le contenu ailleurs.
+    rm -f -- "$staged"
+    if backup=$(mktemp "${TMPDIR:-/tmp}/.${prefix}.stage.XXXXXX" 2>/dev/null) \
+       && remote_report_content "$kind" "$@" > "$backup" 2>/dev/null; then
+      staged="$backup"
     else
-      candidate="${REMOTE_REPORT_DIR}/${kind}_${safe_host}_${ts}_${staged##*.}-${n}.txt"
+      [[ -n "$backup" ]] && rm -f -- "$backup"
+      printf 'ATTENTION : impossible de sauvegarder le rapport de %s. Contenu :\n' "$safe_host" >&2
+      remote_report_content "$kind" "$@" >&2
+      printf '%s' "(non enregistré)"
+      return 0
     fi
-    # ln échoue si candidate existe : jamais d'écrasement, même en concurrence.
-    if ln -- "$staged" "$candidate" 2>/dev/null; then
-      rm -f -- "$staged"
-      printf '%s' "$candidate"
-      return
+  fi
+
+  while (( n <= 100 )); do
+    if (( n == 1 )); then
+      candidate="${REMOTE_REPORT_DIR}/${prefix}_${staged##*.}.txt"
+    else
+      candidate="${REMOTE_REPORT_DIR}/${prefix}_${staged##*.}-${n}.txt"
     fi
-    (( n++ ))
-    if (( n > 1000 )); then
-      rm -f -- "$staged"
-      printf '%s' "$staged"
-      return
+
+    if [[ ! -e "$candidate" && ! -L "$candidate" ]]; then
+      # ln échoue si candidate existe : jamais d'écrasement, même en concurrence.
+      if ln -- "$staged" "$candidate" 2>/dev/null; then
+        rm -f -- "$staged"
+        printf '%s' "$candidate"
+        return 0
+      fi
+      # Système de fichiers sans liens physiques : réservation exclusive.
+      if [[ ! -e "$candidate" && ! -L "$candidate" ]]; then
+        copy_rc=0
+        remote_copy_noclobber "$staged" "$candidate" || copy_rc=$?
+        if (( copy_rc == 0 )); then
+          rm -f -- "$staged"
+          printf '%s' "$candidate"
+          return 0
+        fi
+        if (( copy_rc != 10 )) || [[ ! -e "$candidate" && ! -L "$candidate" ]]; then
+          break
+        fi
+      fi
     fi
+    n=$((n + 1))
   done
+
+  printf 'ATTENTION : impossible de publier le rapport de %s ; contenu conservé dans %s\n' "$safe_host" "$staged" >&2
+  printf '%s' "$staged"
 }
 
 # ---------------------------------------------------------------------------
@@ -2632,8 +2709,7 @@ remote_run_all() {
     safe_host="${host//[:@\/]/_}"
 
     if (( rc_val == 0 || rc_val == 2 )); then
-      report_file=$(remote_unique_report_path "Report" "$safe_host" "$timestamp")
-      cat "${out_files[$i]}" > "$report_file" 2>/dev/null || true
+      report_file=$(remote_publish_report "Report" "$safe_host" "$timestamp" "${out_files[$i]}")
       if (( rc_val == 2 )); then
         status_label="OK (partiel)"
       else
@@ -2642,13 +2718,7 @@ remote_run_all() {
       (( ok_count++ )) || true
     else
       # Conserver le stderr dans un fichier Error_ pour faciliter le débogage
-      report_file=$(remote_unique_report_path "Error" "$safe_host" "$timestamp")
-      {
-        printf 'ERREUR SSH — hôte : %s — code retour : %d\n' "$host" "$rc_val"
-        printf 'Script transmis   : %s\n' "$_SCRIPT_SELF"
-        printf '--- STDERR ---\n'
-        cat "${err_files[$i]}" 2>/dev/null || true
-      } > "$report_file" 2>/dev/null || true
+      report_file=$(remote_publish_report "Error" "$safe_host" "$timestamp" "${err_files[$i]}" "$host" "$rc_val")
       status_label="ÉCHEC (rc=${rc_val})"
       (( fail_count++ )) || true
     fi

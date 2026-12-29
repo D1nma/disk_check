@@ -141,6 +141,146 @@ _test_remote_report_collision() (
 )
 assert_true '_test_remote_report_collision' "remote: les rapports distants de même nom et horodatage restent distincts"
 
+_test_remote_nolink_setup() {
+    _nl_sandbox=$(mktemp -d) || return 1
+    _nl_script="$(cd "$(dirname "$0")/.." && pwd)/disk-explorer.sh"
+    _nl_bin="$_nl_sandbox/bin"
+    mkdir "$_nl_bin" "$_nl_sandbox/reports" "$_nl_sandbox/tmp" || return 1
+    cat > "$_nl_bin/ssh" <<'SSH'
+#!/bin/bash
+cat >/dev/null
+case "$*" in
+  *" badhost "*) echo "connexion impossible" >&2; exit 255 ;;
+esac
+echo "contenu-distant"
+SSH
+    printf '#!/bin/bash\necho "ln: Operation not permitted" >&2\nexit 1\n' > "$_nl_bin/ln"
+    printf '#!/bin/bash\necho 2026-12-29_12-00-00\n' > "$_nl_bin/date"
+    chmod +x "$_nl_bin/ssh" "$_nl_bin/ln" "$_nl_bin/date"
+    trap 'rm -rf -- "$_nl_sandbox"' EXIT
+}
+
+_test_remote_nolink_run() {
+    PATH="$_nl_bin:$PATH" TMPDIR="$_nl_sandbox/tmp" "$_nl_script" --bash --remote \
+        --remote-hosts "$1" --remote-report-dir "$_nl_sandbox/reports"
+}
+
+_test_remote_nolink_publish() (
+    _test_remote_nolink_setup || return 1
+    _test_remote_nolink_run h1 > "$_nl_sandbox/out" 2>&1 || return 1
+    _test_remote_nolink_run badhost > "$_nl_sandbox/err" 2>&1 && return 1
+    local -a reports=("$_nl_sandbox"/reports/Report_h1_*.txt)
+    local -a errors=("$_nl_sandbox"/reports/Error_badhost_*.txt)
+    [[ -f "${reports[0]}" && "${#reports[@]}" -eq 1 ]] || return 1
+    grep -qx 'contenu-distant' "${reports[0]}" || return 1
+    [[ -f "${errors[0]}" && "${#errors[@]}" -eq 1 ]] || return 1
+    grep -q 'connexion impossible' "${errors[0]}" || return 1
+    # Plusieurs exécutions simultanées conservent chacune leur rapport.
+    local pids=() pid
+    for pid in 1 2 3 4; do
+        _test_remote_nolink_run h1 >/dev/null 2>&1 &
+        pids+=("$!")
+    done
+    for pid in "${pids[@]}"; do wait "$pid" || return 1; done
+    [[ $(find "$_nl_sandbox/reports" -name 'Report_h1_*.txt' | wc -l) -eq 5 ]] || return 1
+    [[ -z $(find "$_nl_sandbox" -name '.*.stage.*') ]]
+)
+assert_true '_test_remote_nolink_publish' "remote: sans liens physiques, les rapports et erreurs restent publiés, même en concurrence"
+
+_test_remote_nolink_collision() (
+    _test_remote_nolink_setup || return 1
+    local base="$_nl_sandbox/reports/Report_h1_2026-12-29_12-00-00_FIXED"
+    printf 'rapport existant\n' > "$base.txt"
+    local real_mktemp
+    real_mktemp=$(command -v mktemp)
+    cat > "$_nl_bin/mktemp" <<MK
+#!/bin/bash
+last="\${!#}"
+case "\$last" in
+  *.stage.XXXXXX)
+    f="\${last%XXXXXX}FIXED"
+    (set -C; : > "\$f") && printf '%s\n' "\$f"
+    exit \$?
+    ;;
+esac
+exec '$real_mktemp' "\$@"
+MK
+    chmod +x "$_nl_bin/mktemp"
+    _test_remote_nolink_run h1 > "$_nl_sandbox/out" 2>&1 || return 1
+    [[ $(cat "$base.txt") == 'rapport existant' ]] || return 1
+    grep -qx 'contenu-distant' "$base-2.txt" || return 1
+
+    # Un autre processus prend le nom entre ln et la copie de repli.
+    rm -f -- "$base-2.txt"
+    cat > "$_nl_bin/ln" <<'LN'
+#!/bin/bash
+target="${!#}"
+case "$target" in
+  *FIXED-2.txt) printf 'nom pris entre-temps\n' > "$target" ;;
+esac
+exit 1
+LN
+    chmod +x "$_nl_bin/ln"
+    _test_remote_nolink_run h1 > "$_nl_sandbox/out" 2>&1 || return 1
+    [[ $(cat "$base.txt") == 'rapport existant' ]] || return 1
+    [[ $(cat "$base-2.txt") == 'nom pris entre-temps' ]] || return 1
+    grep -qx 'contenu-distant' "$base-3.txt" || return 1
+    [[ -z $(find "$_nl_sandbox" -name '.*.stage.*') ]]
+)
+assert_true '_test_remote_nolink_collision' "remote: sans liens physiques, un nom déjà pris donne un nouveau nom sans écrasement"
+
+_test_remote_nolink_all_fail() (
+    _test_remote_nolink_setup || return 1
+    # Après la création du staging, rendre la destination inutilisable :
+    # le staging est conservé dans un autre dossier via un faux mktemp.
+    local real_mktemp
+    real_mktemp=$(command -v mktemp)
+    cat > "$_nl_bin/mktemp" <<MK
+#!/bin/bash
+last="\${!#}"
+case "\$last" in
+  '$_nl_sandbox/reports/'*.stage.XXXXXX)
+    name="\${last##*/}"
+    '$real_mktemp' "$_nl_sandbox/tmp/\$name" || exit 1
+    rmdir '$_nl_sandbox/reports' 2>/dev/null || true
+    : > '$_nl_sandbox/reports'
+    exit 0
+    ;;
+esac
+exec '$real_mktemp' "\$@"
+MK
+    chmod +x "$_nl_bin/mktemp"
+    _test_remote_nolink_run h1 > "$_nl_sandbox/out" 2>&1 || return 1
+    local -a staged=("$_nl_sandbox"/tmp/.Report_h1_*.stage.*)
+    [[ -f "${staged[0]}" && "${#staged[@]}" -eq 1 ]] || return 1
+    grep -qx 'contenu-distant' "${staged[0]}" || return 1
+    grep -F 'ATTENTION' "$_nl_sandbox/out" | grep -Fq -- "${staged[0]}" || return 1
+    [[ ! -d "$_nl_sandbox/reports" ]] || return 1
+
+    # Copie de repli interrompue : la copie partielle est supprimée et le
+    # staging complet est conservé.
+    rm -f -- "$_nl_bin/mktemp" "$_nl_sandbox/reports" "${staged[0]}"
+    mkdir "$_nl_sandbox/reports" || return 1
+    local real_cat
+    real_cat=$(command -v cat)
+    cat > "$_nl_bin/cat" <<CAT
+#!/bin/bash
+if [[ "\$1" == "--" && "\$2" == *".stage."* ]]; then
+  printf 'partiel'
+  exit 1
+fi
+exec '$real_cat' "\$@"
+CAT
+    chmod +x "$_nl_bin/cat"
+    _test_remote_nolink_run h1 > "$_nl_sandbox/out2" 2>&1 || return 1
+    staged=("$_nl_sandbox"/reports/.Report_h1_*.stage.*)
+    [[ -f "${staged[0]}" && "${#staged[@]}" -eq 1 ]] || return 1
+    grep -qx 'contenu-distant' "${staged[0]}" || return 1
+    grep -F 'ATTENTION' "$_nl_sandbox/out2" | grep -Fq -- "${staged[0]}" || return 1
+    [[ $(find "$_nl_sandbox/reports" -name 'Report_*.txt' | wc -l) -eq 0 ]]
+)
+assert_true '_test_remote_nolink_all_fail' "remote: si toute publication échoue, le rapport reste dans le staging avec un avertissement"
+
 echo "Running tests for is_integer..."
 assert_true "is_integer 123" "is_integer: positive integer"
 assert_true "is_integer 0" "is_integer: zero"
