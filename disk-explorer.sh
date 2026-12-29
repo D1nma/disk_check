@@ -30,7 +30,7 @@ fi
 #                (<dernier-tag>-<n>-g<hash>), sinon le hash court.
 #   BINARY_TAG : release dont try_go_binary télécharge le binaire Go — tag
 #                exact, sinon dernier tag atteignable ; vide = Bash seul.
-VERSION="v2.3.0"
+VERSION="v2.3.0-11-gcfb6ada"
 BINARY_TAG="v2.3.0"
 REPO_URL="https://github.com/D1nma/disk_check"
 CACHE_DIR="${HOME}/.cache/disk-explorer/bin/${BINARY_TAG}"
@@ -2508,6 +2508,41 @@ remote_run_host() {
 }
 
 # ---------------------------------------------------------------------------
+# remote_unique_report_path KIND SAFE_HOST TIMESTAMP
+#   Choisit un nom de rapport distant libre. L'horodatage n'a qu'une
+#   résolution d'une seconde, et deux hôtes distincts peuvent donner le même
+#   nom sûr (h1:22 et h1@22 -> h1_22) : sans suffixe, un rapport en écrase un
+#   autre. Même principe que generate_report_file : staging mktemp dans le
+#   dossier des rapports, puis nom final suffixé par la partie unique et
+#   publication par lien physique (échoue si le nom existe déjà).
+# ---------------------------------------------------------------------------
+remote_unique_report_path() {
+  local kind="$1" safe_host="$2" ts="$3"
+  local staged candidate n=1
+  staged=$(mktemp -- "${REMOTE_REPORT_DIR}/.${kind}_${safe_host}_${ts}.stage.XXXXXX" 2>/dev/null)     || { printf '%s/%s_%s_%s_%s_%s.txt' "$REMOTE_REPORT_DIR" "$kind" "$safe_host" "$ts" "$$" "$RANDOM"; return; }
+  : > "$staged"
+  while :; do
+    if (( n == 1 )); then
+      candidate="${REMOTE_REPORT_DIR}/${kind}_${safe_host}_${ts}_${staged##*.}.txt"
+    else
+      candidate="${REMOTE_REPORT_DIR}/${kind}_${safe_host}_${ts}_${staged##*.}-${n}.txt"
+    fi
+    # ln échoue si candidate existe : jamais d'écrasement, même en concurrence.
+    if ln -- "$staged" "$candidate" 2>/dev/null; then
+      rm -f -- "$staged"
+      printf '%s' "$candidate"
+      return
+    fi
+    (( n++ ))
+    if (( n > 1000 )); then
+      rm -f -- "$staged"
+      printf '%s' "$staged"
+      return
+    fi
+  done
+}
+
+# ---------------------------------------------------------------------------
 # remote_run_all
 #   Point d'entrée du mode --remote :
 #     1. Résout et valide la liste d'hôtes
@@ -2597,7 +2632,7 @@ remote_run_all() {
     safe_host="${host//[:@\/]/_}"
 
     if (( rc_val == 0 || rc_val == 2 )); then
-      report_file="${REMOTE_REPORT_DIR}/Report_${safe_host}_${timestamp}.txt"
+      report_file=$(remote_unique_report_path "Report" "$safe_host" "$timestamp")
       cat "${out_files[$i]}" > "$report_file" 2>/dev/null || true
       if (( rc_val == 2 )); then
         status_label="OK (partiel)"
@@ -2607,7 +2642,7 @@ remote_run_all() {
       (( ok_count++ )) || true
     else
       # Conserver le stderr dans un fichier Error_ pour faciliter le débogage
-      report_file="${REMOTE_REPORT_DIR}/Error_${safe_host}_${timestamp}.txt"
+      report_file=$(remote_unique_report_path "Error" "$safe_host" "$timestamp")
       {
         printf 'ERREUR SSH — hôte : %s — code retour : %d\n' "$host" "$rc_val"
         printf 'Script transmis   : %s\n' "$_SCRIPT_SELF"

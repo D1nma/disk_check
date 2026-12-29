@@ -115,6 +115,32 @@ _test_report_name_collision() (
 )
 assert_true '_test_report_name_collision' "generate_report_file: deux rapports de même nom et horodatage restent distincts"
 
+
+_test_remote_report_collision() (
+    local sandbox fake script
+    sandbox=$(mktemp -d) || return 1
+    trap 'rm -rf -- "$sandbox"' EXIT
+    script="$(dirname "$0")/../disk-explorer.sh"
+    fake="$sandbox/bin"
+    mkdir "$fake" "$sandbox/same" "$sandbox/conc" || return 1
+    printf '#!/bin/bash\ncat >/dev/null\necho "scan of $*"\n' > "$fake/ssh"
+    chmod +x "$fake/ssh"
+    # Deux hôtes distincts dont le nom sûr est identique (h1:22 et h1@22 -> h1_22).
+    PATH="$fake:$PATH" "$script" --bash --remote --remote-hosts 'h1:22,h1@22' \
+        --remote-report-dir "$sandbox/same" >/dev/null 2>&1 || return 1
+    [[ $(find "$sandbox/same" -name 'Report_*.txt' | wc -l) -eq 2 ]] || return 1
+    # Deux exécutions simultanées vers le même hôte et le même dossier.
+    PATH="$fake:$PATH" "$script" --bash --remote --remote-hosts h1 \
+        --remote-report-dir "$sandbox/conc" >/dev/null 2>&1 &
+    PATH="$fake:$PATH" "$script" --bash --remote --remote-hosts h1 \
+        --remote-report-dir "$sandbox/conc" >/dev/null 2>&1 &
+    wait
+    [[ $(find "$sandbox/conc" -name 'Report_*.txt' | wc -l) -eq 2 ]] || return 1
+    # Aucun fichier de staging laissé derrière.
+    [[ -z $(find "$sandbox" -name '.*.stage.*') ]]
+)
+assert_true '_test_remote_report_collision' "remote: les rapports distants de même nom et horodatage restent distincts"
+
 echo "Running tests for is_integer..."
 assert_true "is_integer 123" "is_integer: positive integer"
 assert_true "is_integer 0" "is_integer: zero"
