@@ -1,0 +1,410 @@
+namespace disk_explorer
+
+pub const VERSION: str = "dev"
+
+pub const EXIT_OK: i32 = 0i32
+pub const EXIT_FATAL: i32 = 1i32
+pub const EXIT_PARTIAL: i32 = 2i32
+pub const EXIT_USAGE: i32 = 64i32
+
+pub const FLAG_UNREADABLE: u8 = 1u8
+pub const FLAG_HARDLINK: u8 = 2u8
+pub const FLAG_MOUNT_ROOT: u8 = 4u8
+pub const FLAG_PARTIAL: u8 = 8u8
+
+pub const S_IFMT: u16 = 61440u16
+pub const S_IFDIR: u16 = 16384u16
+pub const RECENT_WINDOW_SECS: i64 = 86400i64
+pub const MAX_ERRORS: u64 = 1000u64
+pub const MAX_LISTED_ERRORS: u64 = 10u64
+
+@derive(Copy)
+@repr(C)
+pub struct DeDiskInfo {
+    pub total: i64,
+    pub used: i64,
+    pub avail: i64,
+    pub ok: i32,
+}
+
+shareable extern service DeSys {
+    fn de_statfs(path: std.ffi.CStr) -> DeDiskInfo = "de_statfs"
+    fn de_gethostname(mut buf: [u8]) -> i64 = "de_gethostname"
+    fn de_getcwd(mut buf: [u8]) -> i64 = "de_getcwd"
+    fn de_exit(code: i32) = "de_exit"
+    fn de_isatty(fd: i32) -> i32 = "de_isatty"
+    fn de_nofile_soft() -> i64 = "de_nofile_soft"
+    fn de_fmt_f64_1(val: f64, mut buf: [u8]) -> i64 = "de_fmt_f64_1"
+}
+
+pub struct Node {
+    pub name: Vec<u8>,
+    pub size: i64,
+    pub own_size: i64,
+    pub mod_time: i64,
+    pub file_count: i32,
+    pub dir_count: i32,
+    pub parent: i32,
+    pub children: Vec<i32>,
+    pub is_dir: bool,
+    pub flags: u8,
+}
+
+@derive(Copy)
+pub struct LinkRef {
+    pub node_idx: i32,
+    pub dev: u64,
+    pub ino: u64,
+    pub nlink: u64,
+}
+
+pub struct ScanError {
+    pub path: Vec<u8>,
+    pub err: str,
+}
+
+@derive(Copy)
+pub struct DiskInfo {
+    pub total: i64,
+    pub used: i64,
+    pub avail: i64,
+}
+
+pub struct ScanResult {
+    pub nodes: Vec<Node>,
+    pub root_idx: i32,
+    pub top_files: Vec<i32>,
+    pub errors: Vec<ScanError>,
+    pub error_count: i64,
+    pub recent_root: i64,
+    pub pinned: Map<i32, i64>,
+    pub disk: DiskInfo,
+    pub host: str,
+}
+
+pub struct Config {
+    pub mode: str,
+    pub excludes: Vec<Vec<u8>>,
+    pub do_summary: bool,
+    pub do_report: bool,
+    pub do_tree: bool,
+    pub do_json: bool,
+    pub do_why: bool,
+    pub do_update: bool,
+    pub show_version: bool,
+    pub show_help: bool,
+    pub tree_depth: i64,
+    pub top_n: i64,
+    pub report_dir: str,
+    pub scan_workers: i64,
+    pub no_snapshot: bool,
+    pub read_only: bool,
+    pub path: str,
+    pub path_given: bool,
+    pub export_file: str,
+    pub import_file: str,
+    pub prom_file: str,
+    pub prom_depth: i64,
+    pub has_ssh: bool,
+}
+
+pub fn is_incomplete(flags: u8) -> bool {
+    (flags & (FLAG_UNREADABLE | FLAG_PARTIAL)) != 0u8
+}
+
+pub fn describe_errno(code: i32) -> str {
+    if code == std.os.EACCES || code == std.os.EPERM { return "permission refusée" }
+    if code == std.os.ENOENT { return "introuvable" }
+    if code == std.os.EIO { return "erreur d'entrée/sortie" }
+    if code == std.os.ELOOP { return "trop de liens symboliques" }
+    if code == std.os.ENOTDIR { return "pas un dossier" }
+    if code == 116i32 { return "handle NFS périmé" }
+    std.os.Errno { code: code }.message()
+}
+
+pub fn join_path_bytes(dir: [u8], name: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(dir.len() + name.len() + 1u64)
+    for b in dir { out.push(b) }
+    if !(dir.len() == 1u64 && dir[0] == 47u8) {
+        out.push(47u8)
+    }
+    for b in name { out.push(b) }
+    out
+}
+
+pub fn node_path_bytes(nodes: Vec<Node>, idx: i32) -> Vec<u8> {
+    let chain = Vec.new<i32>()
+    let cur = idx
+    while cur >= 0i32 {
+        chain.push(cur)
+        cur = nodes[cur.to_u64()].parent
+    }
+    let out = Vec.new<u8>()
+    let i = chain.len()
+    while i > 0u64 {
+        i = i - 1u64
+        let ni = chain[i].to_u64()
+        let nm = nodes[ni].name.view_of()
+        if out.len() > 0u64 {
+            if !(out.len() == 1u64 && out[0] == 47u8) {
+                out.push(47u8)
+            }
+        }
+        for b in nm { out.push(b) }
+    }
+    out
+}
+
+pub fn rel_path_bytes(nodes: Vec<Node>, root_idx: i32, idx: i32) -> Vec<u8> {
+    if idx == root_idx { return Vec.new<u8>() }
+    let chain = Vec.new<i32>()
+    let cur = idx
+    while cur >= 0i32 && cur != root_idx {
+        chain.push(cur)
+        cur = nodes[cur.to_u64()].parent
+    }
+    let out = Vec.new<u8>()
+    let i = chain.len()
+    while i > 0u64 {
+        i = i - 1u64
+        let ni = chain[i].to_u64()
+        if out.len() > 0u64 { out.push(47u8) }
+        for b in nodes[ni].name.view_of() { out.push(b) }
+    }
+    out
+}
+
+pub fn cmp_bytes(a: [u8], b: [u8]) -> std.Ordering {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    let i = 0u64
+    while i < n {
+        if a[i] < b[i] { return std.Ordering.Less }
+        if a[i] > b[i] { return std.Ordering.Greater }
+        i = i + 1u64
+    }
+    if a.len() < b.len() { return std.Ordering.Less }
+    if a.len() > b.len() { return std.Ordering.Greater }
+    std.Ordering.Equal
+}
+
+pub fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn is_excluded_bytes(path: [u8], excludes: Vec<Vec<u8>>) -> bool {
+    for ex in excludes {
+        let exv = ex.view_of()
+        if bytes_eq(path, exv) { return true }
+        if path.len() > exv.len() {
+            let match_pref = true
+            let i = 0u64
+            while i < exv.len() {
+                if path[i] != exv[i] { match_pref = false; break }
+                i = i + 1u64
+            }
+            if match_pref {
+                if (exv.len() == 1u64 && exv[0] == 47u8) || path[exv.len()] == 47u8 {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+// Decode one UTF-8 codepoint starting at raw[i]. Returns (codepoint, byte_len).
+// On invalid UTF-8 returns (0xFFFD, 1).
+pub fn decode_utf8_at(raw: [u8], i: u64) -> (u32, u64) {
+    let b0 = raw[i]
+    if b0 < 128u8 { return (b0.to_u32(), 1u64) }
+    let rem = raw.len() - i
+    if b0 >= 194u8 && b0 <= 223u8 && rem >= 2u64 {
+        let b1 = raw[i + 1u64]
+        if (b1 & 192u8) == 128u8 {
+            let cp = ((b0 & 31u8).to_u32() << 6u32) | (b1 & 63u8).to_u32()
+            return (cp, 2u64)
+        }
+    }
+    if b0 >= 224u8 && b0 <= 239u8 && rem >= 3u64 {
+        let b1 = raw[i + 1u64]
+        let b2 = raw[i + 2u64]
+        if (b1 & 192u8) == 128u8 && (b2 & 192u8) == 128u8 {
+            let cp = ((b0 & 15u8).to_u32() << 12u32) | ((b1 & 63u8).to_u32() << 6u32) | (b2 & 63u8).to_u32()
+            if cp >= 2048u32 && !(cp >= 55296u32 && cp <= 57343u32) {
+                return (cp, 3u64)
+            }
+        }
+    }
+    if b0 >= 240u8 && b0 <= 244u8 && rem >= 4u64 {
+        let b1 = raw[i + 1u64]
+        let b2 = raw[i + 2u64]
+        let b3 = raw[i + 3u64]
+        if (b1 & 192u8) == 128u8 && (b2 & 192u8) == 128u8 && (b3 & 192u8) == 128u8 {
+            let cp = ((b0 & 7u8).to_u32() << 18u32) | ((b1 & 63u8).to_u32() << 12u32) | ((b2 & 63u8).to_u32() << 6u32) | (b3 & 63u8).to_u32()
+            if cp >= 65536u32 && cp <= 1114111u32 {
+                return (cp, 4u64)
+            }
+        }
+    }
+    (65533u32, 1u64)
+}
+
+pub fn is_unsafe_codepoint(cp: u32) -> bool {
+    if cp < 32u32 || cp == 127u32 { return true }
+    if cp >= 128u32 && cp <= 159u32 { return true }
+    // BiDi overrides & isolates
+    if cp == 8206u32 || cp == 8207u32 || (cp >= 8234u32 && cp <= 8238u32) || (cp >= 8294u32 && cp <= 8297u32) {
+        return true
+    }
+    false
+}
+
+pub fn append_textsafe(mut out: std.bytes.Bytes, raw: [u8]) {
+    let i = 0u64
+    while i < raw.len() {
+        let (cp, step) = decode_utf8_at(raw, i)
+        if is_unsafe_codepoint(cp) {
+            out.push_byte(63u8)
+        } else if cp == 65533u32 && step == 1u64 {
+            out.push_byte(239u8)
+            out.push_byte(191u8)
+            out.push_byte(189u8)
+        } else {
+            let k = 0u64
+            while k < step {
+                out.push_byte(raw[i + k])
+                k = k + 1u64
+            }
+        }
+        i = i + step
+    }
+}
+
+pub fn hex_nibble(v: u8) -> u8 {
+    if v < 10u8 { 48u8 + v } else { 87u8 + v }
+}
+
+pub fn append_json_string_bytes(mut out: std.bytes.Bytes, raw: [u8]) {
+    out.push_byte(34u8)
+    let i = 0u64
+    while i < raw.len() {
+        let c = raw[i]
+        if c >= 32u8 && c < 127u8 && c != 34u8 && c != 92u8 {
+            out.push_byte(c)
+            i = i + 1u64
+        } else if c >= 128u8 {
+            let (cp, step) = decode_utf8_at(raw, i)
+            if cp == 65533u32 && step == 1u64 {
+                out.push_byte(239u8)
+                out.push_byte(191u8)
+                out.push_byte(189u8)
+            } else {
+                let k = 0u64
+                while k < step {
+                    out.push_byte(raw[i + k])
+                    k = k + 1u64
+                }
+            }
+            i = i + step
+        } else if c == 34u8 {
+            out.push_str("\"")
+            i = i + 1u64
+        } else if c == 92u8 {
+            out.push_str("\\")
+            i = i + 1u64
+        } else if c == 10u8 {
+            out.push_str("\n")
+            i = i + 1u64
+        } else if c == 13u8 {
+            out.push_str("\r")
+            i = i + 1u64
+        } else if c == 9u8 {
+            out.push_str("\t")
+            i = i + 1u64
+        } else {
+            out.push_str("\\u00")
+            out.push_byte(hex_nibble(c >> 4u8))
+            out.push_byte(hex_nibble(c & 15u8))
+            i = i + 1u64
+        }
+    }
+    out.push_byte(34u8)
+}
+
+pub fn append_prom_label_bytes(mut out: std.bytes.Bytes, raw: [u8]) {
+    let i = 0u64
+    while i < raw.len() {
+        let c = raw[i]
+        if c == 92u8 {
+            out.push_str("\\")
+            i = i + 1u64
+        } else if c == 34u8 {
+            out.push_str("\"")
+            i = i + 1u64
+        } else if c == 10u8 {
+            out.push_str("\n")
+            i = i + 1u64
+        } else if c < 128u8 {
+            out.push_byte(c)
+            i = i + 1u64
+        } else {
+            let (cp, step) = decode_utf8_at(raw, i)
+            if cp == 65533u32 && step == 1u64 {
+                out.push_byte(239u8)
+                out.push_byte(191u8)
+                out.push_byte(189u8)
+            } else {
+                let k = 0u64
+                while k < step {
+                    out.push_byte(raw[i + k])
+                    k = k + 1u64
+                }
+            }
+            i = i + step
+        }
+    }
+}
+
+pub fn append_f64_1(mut out: std.bytes.Bytes, val: f64) needs { DeSys } {
+    let buf = Vec.filled<u8>(32u64, 0u8)
+    let n = DeSys.de_fmt_f64_1(val, mut buf)
+    if n > 0i64 {
+        out.push_bytes(buf.view_of()[0u64..n.to_u64()])
+    }
+}
+
+pub fn append_size(mut out: std.bytes.Bytes, size: i64) needs { DeSys } {
+    let f = size.to_f64()
+    let unit_idx = 0i32
+    while f >= 1024.0 && unit_idx < 4i32 {
+        f = f / 1024.0
+        unit_idx = unit_idx + 1i32
+    }
+    append_f64_1(mut out, f)
+    if unit_idx == 0i32 { out.push_str(" B") }
+    else if unit_idx == 1i32 { out.push_str(" KiB") }
+    else if unit_idx == 2i32 { out.push_str(" MiB") }
+    else if unit_idx == 3i32 { out.push_str(" GiB") }
+    else { out.push_str(" TiB") }
+}
+
+pub fn append_size_padded(mut out: std.bytes.Bytes, size: i64, width: u64) needs { DeSys } {
+    let tmp = std.bytes.Bytes.with_capacity(16u64)
+    append_size(mut tmp, size)
+    let pad = if tmp.len() < width { width - tmp.len() } else { 0u64 }
+    let i = 0u64
+    while i < pad { out.push_byte(32u8); i = i + 1u64 }
+    out.push_bytes(tmp.view_of())
+}
+
+pub fn freeable(nodes: Vec<Node>, pinned: Map<i32, i64>, idx: i32) -> i64 {
+    let sz = nodes[idx.to_u64()].size
+    let p = match pinned.get_view(idx) { .Some(v) => v, .None => 0i64 }
+    if sz > p { sz - p } else { 0i64 }
+}

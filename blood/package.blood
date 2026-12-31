@@ -1,0 +1,19 @@
+Package {
+    name: "disk_explorer"
+    version: "0.1.0"
+    entry: "disk_explorer.main"
+    ffi: Ffi {
+        symbols: [
+            "de_statfs",
+            "de_gethostname",
+            "de_getcwd",
+            "de_exit",
+            "de_isatty",
+            "de_nofile_soft",
+            "de_fmt_f64_1"
+        ]
+        linux: Link {
+            c_sources: ["c_helpers.c"]
+        }
+    }
+}

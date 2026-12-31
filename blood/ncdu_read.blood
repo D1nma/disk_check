@@ -1,0 +1,398 @@
+namespace disk_explorer
+
+struct JsonReader {
+    buf: Vec<u8>,
+    pos: u64,
+}
+
+fn jr_skip_ws(mut r: JsonReader) {
+    while r.pos < r.buf.len() {
+        let c = r.buf[r.pos]
+        if c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 {
+            r.pos = r.pos + 1u64
+        } else {
+            break
+        }
+    }
+}
+
+fn jr_peek(mut r: JsonReader) -> Option<u8> {
+    jr_skip_ws(mut r)
+    if r.pos < r.buf.len() { .Some(r.buf[r.pos]) } else { .None }
+}
+
+fn jr_expect(mut r: JsonReader, ch: u8) -> Result<(), str> {
+    match jr_peek(mut r) {
+        .Some(c) if c == ch => { r.pos = r.pos + 1u64; .Ok(()) }
+        .Some(_) => .Err("import ncdu : format JSON invalide")
+        .None => .Err("import ncdu : export ncdu tronqué (fin des données à l'octet ${r.buf.len()})")
+    }
+}
+
+fn hex_val(b: u8) -> i32 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_i32() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_i32() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_i32() }
+    -1i32
+}
+
+fn push_utf8_cp(mut out: Vec<u8>, cp: u32) {
+    if cp < 128u32 {
+        out.push(cp.to_u8())
+    } else if cp < 2048u32 {
+        out.push((192u32 | (cp >> 6u32)).to_u8())
+        out.push((128u32 | (cp & 63u32)).to_u8())
+    } else if cp < 65536u32 {
+        out.push((224u32 | (cp >> 12u32)).to_u8())
+        out.push((128u32 | ((cp >> 6u32) & 63u32)).to_u8())
+        out.push((128u32 | (cp & 63u32)).to_u8())
+    } else {
+        out.push((240u32 | (cp >> 18u32)).to_u8())
+        out.push((128u32 | ((cp >> 12u32) & 63u32)).to_u8())
+        out.push((128u32 | ((cp >> 6u32) & 63u32)).to_u8())
+        out.push((128u32 | (cp & 63u32)).to_u8())
+    }
+}
+
+fn jr_read_string(mut r: JsonReader) -> Result<Vec<u8>, str> {
+    match jr_expect(mut r, 34u8) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+    let out = Vec.new<u8>()
+    while r.pos < r.buf.len() {
+        let c = r.buf[r.pos]
+        r.pos = r.pos + 1u64
+        if c == 34u8 { return .Ok(out) }
+        if c == 92u8 {
+            if r.pos >= r.buf.len() { return .Err("import ncdu : export ncdu tronqué (fin des données à l'octet ${r.buf.len()})") }
+            let esc = r.buf[r.pos]
+            r.pos = r.pos + 1u64
+            if esc == 34u8 { out.push(34u8) }
+            else if esc == 92u8 { out.push(92u8) }
+            else if esc == 47u8 { out.push(47u8) }
+            else if esc == 98u8 { out.push(8u8) }
+            else if esc == 102u8 { out.push(12u8) }
+            else if esc == 110u8 { out.push(10u8) }
+            else if esc == 114u8 { out.push(13u8) }
+            else if esc == 116u8 { out.push(9u8) }
+            else if esc == 117u8 {
+                if r.pos + 4u64 > r.buf.len() { return .Err("import ncdu : fichier tronqué dans \\u") }
+                let d0 = hex_val(r.buf[r.pos])
+                let d1 = hex_val(r.buf[r.pos + 1u64])
+                let d2 = hex_val(r.buf[r.pos + 2u64])
+                let d3 = hex_val(r.buf[r.pos + 3u64])
+                if d0 < 0i32 || d1 < 0i32 || d2 < 0i32 || d3 < 0i32 { return .Err("import ncdu : échappement \\u invalide") }
+                r.pos = r.pos + 4u64
+                let cp = ((d0 << 12i32) | (d1 << 8i32) | (d2 << 4i32) | d3).to_u32()
+                push_utf8_cp(mut out, cp)
+            } else {
+                return .Err("import ncdu : échappement JSON invalide")
+            }
+        } else {
+            out.push(c)
+        }
+    }
+    .Err("import ncdu : export ncdu tronqué (fin des données à l'octet ${r.buf.len()})")
+}
+
+fn jr_read_int(mut r: JsonReader) -> Result<i64, str> {
+    jr_skip_ws(mut r)
+    if r.pos >= r.buf.len() { return .Err("import ncdu : export ncdu tronqué (fin des données à l'octet ${r.buf.len()})") }
+    let neg = false
+    if r.buf[r.pos] == 45u8 { neg = true; r.pos = r.pos + 1u64 }
+    let start = r.pos
+    let val = 0i64
+    while r.pos < r.buf.len() && r.buf[r.pos] >= 48u8 && r.buf[r.pos] <= 57u8 {
+        val = val * 10i64 + (r.buf[r.pos] - 48u8).to_i64()
+        r.pos = r.pos + 1u64
+    }
+    if r.pos == start { return .Err("import ncdu : nombre JSON attendu") }
+    // Skip optional fractional/exponent part
+    if r.pos < r.buf.len() && (r.buf[r.pos] == 46u8 || r.buf[r.pos] == 101u8 || r.buf[r.pos] == 69u8) {
+        while r.pos < r.buf.len() {
+            let c = r.buf[r.pos]
+            if (c >= 48u8 && c <= 57u8) || c == 46u8 || c == 101u8 || c == 69u8 || c == 43u8 || c == 45u8 {
+                r.pos = r.pos + 1u64
+            } else { break }
+        }
+    }
+    .Ok(if neg { 0i64 - val } else { val })
+}
+
+fn jr_skip_value(mut r: JsonReader) -> Result<(), str> {
+    let c = match jr_peek(mut r) { .Some(b) => b, .None => return .Err("import ncdu : export ncdu tronqué (fin des données à l'octet ${r.buf.len()})") }
+    if c == 34u8 {
+        match jr_read_string(mut r) { .Ok(_) => .Ok(()), .Err(e) => .Err(e) }
+    } else if c == 123u8 {
+        r.pos = r.pos + 1u64
+        if jr_peek(mut r) is .Some(125u8) { r.pos = r.pos + 1u64; return .Ok(()) }
+        while true {
+            match jr_read_string(mut r) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+            match jr_expect(mut r, 58u8) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+            match jr_skip_value(mut r) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+            match jr_peek(mut r) {
+                .Some(44u8) => { r.pos = r.pos + 1u64 }
+                .Some(125u8) => { r.pos = r.pos + 1u64; return .Ok(()) }
+                .Some(_) => return .Err("import ncdu : format objet invalide")
+                .None => return .Err("import ncdu : export ncdu tronqué (fin des données à l'octet ${r.buf.len()})")
+            }
+        }
+        .Ok(())
+    } else if c == 91u8 {
+        r.pos = r.pos + 1u64
+        if jr_peek(mut r) is .Some(93u8) { r.pos = r.pos + 1u64; return .Ok(()) }
+        while true {
+            match jr_skip_value(mut r) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+            match jr_peek(mut r) {
+                .Some(44u8) => { r.pos = r.pos + 1u64 }
+                .Some(93u8) => { r.pos = r.pos + 1u64; return .Ok(()) }
+                .Some(_) => return .Err("import ncdu : format tableau invalide")
+                .None => return .Err("import ncdu : export ncdu tronqué (fin des données à l'octet ${r.buf.len()})")
+            }
+        }
+        .Ok(())
+    } else if c == 116u8 {
+        if r.pos + 4u64 <= r.buf.len() && r.buf[r.pos + 1u64] == 114u8 && r.buf[r.pos + 2u64] == 117u8 && r.buf[r.pos + 3u64] == 101u8 {
+            r.pos = r.pos + 4u64; .Ok(())
+        } else { .Err("import ncdu : littéral invalide") }
+    } else if c == 102u8 {
+        if r.pos + 5u64 <= r.buf.len() && r.buf[r.pos + 1u64] == 97u8 && r.buf[r.pos + 2u64] == 108u8 && r.buf[r.pos + 3u64] == 115u8 && r.buf[r.pos + 4u64] == 101u8 {
+            r.pos = r.pos + 5u64; .Ok(())
+        } else { .Err("import ncdu : littéral invalide") }
+    } else if c == 110u8 {
+        if r.pos + 4u64 <= r.buf.len() && r.buf[r.pos + 1u64] == 117u8 && r.buf[r.pos + 2u64] == 108u8 && r.buf[r.pos + 3u64] == 108u8 {
+            r.pos = r.pos + 4u64; .Ok(())
+        } else { .Err("import ncdu : littéral invalide") }
+    } else if c == 45u8 || (c >= 48u8 && c <= 57u8) {
+        match jr_read_int(mut r) { .Ok(_) => .Ok(()), .Err(e) => .Err(e) }
+    } else {
+        .Err("import ncdu : valeur JSON invalide")
+    }
+}
+
+struct NcduInfo {
+    name: Vec<u8>,
+    has_name: bool,
+    dsize: i64,
+    has_dsize: bool,
+    asize: i64,
+    mtime: i64,
+    ino: u64,
+    has_ino: bool,
+    dev: u64,
+    has_dev: bool,
+    hlnkc: bool,
+    read_error: bool,
+}
+
+fn jr_read_info(mut r: JsonReader) -> Result<NcduInfo, str> {
+    match jr_expect(mut r, 123u8) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+    let info = NcduInfo {
+        name: Vec.new<u8>(), has_name: false, dsize: 0i64, has_dsize: false,
+        asize: 0i64, mtime: 0i64, ino: 0u64, has_ino: false, dev: 0u64, has_dev: false,
+        hlnkc: false, read_error: false,
+    }
+    if jr_peek(mut r) is .Some(125u8) { r.pos = r.pos + 1u64; return .Ok(info) }
+    while true {
+        let key_b = match jr_read_string(mut r) { .Ok(k) => k, .Err(e) => return .Err(e) }
+        let key = std.text.from_utf8(key_b) ?? ""
+        match jr_expect(mut r, 58u8) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+        if key == "name" {
+            match jr_read_string(mut r) {
+                .Ok(v) => { info.name = move v; info.has_name = true }
+                .Err(e) => return .Err(e)
+            }
+        } else if key == "dsize" {
+            match jr_read_int(mut r) { .Ok(v) => { info.dsize = v; info.has_dsize = true }, .Err(e) => return .Err(e) }
+        } else if key == "asize" {
+            match jr_read_int(mut r) { .Ok(v) => { info.asize = v }, .Err(e) => return .Err(e) }
+        } else if key == "mtime" {
+            match jr_read_int(mut r) { .Ok(v) => { info.mtime = v }, .Err(e) => return .Err(e) }
+        } else if key == "ino" {
+            match jr_read_int(mut r) { .Ok(v) => { if v >= 0i64 { info.ino = v.to_u64(); info.has_ino = true } }, .Err(e) => return .Err(e) }
+        } else if key == "dev" {
+            match jr_read_int(mut r) { .Ok(v) => { if v >= 0i64 { info.dev = v.to_u64(); info.has_dev = true } }, .Err(e) => return .Err(e) }
+        } else if key == "hlnkc" {
+            let c = jr_peek(mut r) ?? 0u8
+            if c == 116u8 { info.hlnkc = true }
+            match jr_skip_value(mut r) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+        } else if key == "read_error" {
+            let c = jr_peek(mut r) ?? 0u8
+            if c == 116u8 { info.read_error = true }
+            match jr_skip_value(mut r) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+        } else {
+            match jr_skip_value(mut r) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+        }
+        match jr_peek(mut r) {
+            .Some(44u8) => { r.pos = r.pos + 1u64 }
+            .Some(125u8) => { r.pos = r.pos + 1u64; break }
+            .Some(_) => return .Err("import ncdu : format objet entrée invalide")
+            .None => return .Err("import ncdu : export ncdu tronqué (fin des données à l'octet ${r.buf.len()})")
+        }
+    }
+    if !info.has_name { return .Err("import ncdu : entrée sans champ name") }
+    .Ok(info)
+}
+
+pub fn read_ncdu(move data: Vec<u8>, top_n: i64, now_sec: i64) -> Result<ScanResult, str> {
+    if data.len() == 0u64 { return .Err("import ncdu : fichier tronqué : entrée vide") }
+    let r = JsonReader { buf: move data, pos: 0u64 }
+    match jr_expect(mut r, 91u8) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+    let major = match jr_read_int(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    if major != 1i64 { return .Err("import ncdu : version majeure ${major} non supportée (seule la version 1 est lue)") }
+    match jr_expect(mut r, 44u8) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+    let _minor = match jr_read_int(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    match jr_expect(mut r, 44u8) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+
+    // Read metadata object
+    match jr_expect(mut r, 123u8) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+    let host = ""
+    let ts = now_sec
+    let disk = DiskInfo { total: 0i64, used: 0i64, avail: 0i64 }
+    if !(jr_peek(mut r) is .Some(125u8)) {
+        while true {
+            let kb = match jr_read_string(mut r) { .Ok(k) => k, .Err(e) => return .Err(e) }
+            let key = std.text.from_utf8(kb) ?? ""
+            match jr_expect(mut r, 58u8) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+            if key == "de_host" {
+                match jr_read_string(mut r) { .Ok(v) => { host = std.text.from_utf8(v) ?? "" }, .Err(_) => {} }
+            } else if key == "timestamp" {
+                match jr_read_int(mut r) { .Ok(v) => { if v > 0i64 { ts = v } }, .Err(_) => { let _ = jr_skip_value(mut r) } }
+            } else if key == "de_fs_total" {
+                match jr_read_int(mut r) { .Ok(v) => { disk.total = v }, .Err(_) => { let _ = jr_skip_value(mut r) } }
+            } else if key == "de_fs_used" {
+                match jr_read_int(mut r) { .Ok(v) => { disk.used = v }, .Err(_) => { let _ = jr_skip_value(mut r) } }
+            } else if key == "de_fs_avail" {
+                match jr_read_int(mut r) { .Ok(v) => { disk.avail = v }, .Err(_) => { let _ = jr_skip_value(mut r) } }
+            } else {
+                match jr_skip_value(mut r) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+            }
+            match jr_peek(mut r) {
+                .Some(44u8) => { r.pos = r.pos + 1u64 }
+                .Some(125u8) => { r.pos = r.pos + 1u64; break }
+                .Some(_) => return .Err("import ncdu : format métadonnées invalide")
+                .None => return .Err("import ncdu : export ncdu tronqué (fin des données à l'octet ${r.buf.len()})")
+            }
+        }
+    } else {
+        r.pos = r.pos + 1u64
+    }
+
+    match jr_expect(mut r, 44u8) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+
+    let nodes = Vec.new<Node>()
+    let seen_ino = Set.new<str>()
+    let dir_stack = Vec.new<i32>()
+    let dev_stack = Vec.new<u64>()
+
+    // Parse root (either [dir...] or {file})
+    let first = match jr_peek(mut r) { .Some(b) => b, .None => return .Err("import ncdu : export ncdu tronqué (fin des données à l'octet ${r.buf.len()})") }
+    if first == 123u8 {
+        let info = match jr_read_info(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let sz = if info.has_dsize { info.dsize } else { info.asize }
+        let fl = if info.read_error { FLAG_UNREADABLE } else { 0u8 }
+        nodes.push(Node {
+            name: move info.name, size: sz, own_size: 0i64, mod_time: info.mtime,
+            file_count: 1i32, dir_count: 0i32, parent: -1i32, children: Vec.new<i32>(),
+            is_dir: false, flags: fl,
+        })
+    } else if first == 91u8 {
+        r.pos = r.pos + 1u64
+        let info = match jr_read_info(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+        let sz = if info.has_dsize { info.dsize } else { info.asize }
+        let fl = if info.read_error { FLAG_UNREADABLE } else { 0u8 }
+        nodes.push(Node {
+            name: move info.name, size: sz, own_size: sz, mod_time: info.mtime,
+            file_count: 0i32, dir_count: 0i32, parent: -1i32, children: Vec.new<i32>(),
+            is_dir: true, flags: fl,
+        })
+        dir_stack.push(0i32)
+        dev_stack.push(if info.has_dev { info.dev } else { 0u64 })
+
+        while dir_stack.len() > 0u64 {
+            match jr_peek(mut r) {
+                .Some(93u8) => {
+                    r.pos = r.pos + 1u64
+                    let _ = dir_stack.pop() ?? 0i32
+                    let _ = dev_stack.pop() ?? 0u64
+                }
+                .Some(44u8) => {
+                    r.pos = r.pos + 1u64
+                    let parent_idx = dir_stack[dir_stack.len() - 1u64]
+                    let cur_dev = dev_stack[dev_stack.len() - 1u64]
+                    let nxt = match jr_peek(mut r) { .Some(b) => b, .None => return .Err("import ncdu : export ncdu tronqué (fin des données à l'octet ${r.buf.len()})") }
+                    if nxt == 91u8 {
+                        r.pos = r.pos + 1u64
+                        let ci = match jr_read_info(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+                        let csz = if ci.has_dsize { ci.dsize } else { ci.asize }
+                        let cfl = if ci.read_error { FLAG_UNREADABLE } else { 0u8 }
+                        let cdev = if ci.has_dev { ci.dev } else { cur_dev }
+                        if ci.has_dev && ci.dev != cur_dev { cfl = cfl | FLAG_MOUNT_ROOT }
+                        let nidx = nodes.len().to_i32()
+                        nodes.push(Node {
+                            name: move ci.name, size: csz, own_size: csz, mod_time: ci.mtime,
+                            file_count: 0i32, dir_count: 0i32, parent: parent_idx, children: Vec.new<i32>(),
+                            is_dir: true, flags: cfl,
+                        })
+                        nodes[parent_idx.to_u64()].children.push(nidx)
+                        dir_stack.push(nidx)
+                        dev_stack.push(cdev)
+                    } else if nxt == 123u8 {
+                        let fi = match jr_read_info(mut r) { .Ok(v) => v, .Err(e) => return .Err(e) }
+                        let fsz = if fi.has_dsize { fi.dsize } else { fi.asize }
+                        let ffl = if fi.read_error { FLAG_UNREADABLE } else { 0u8 }
+                        if fi.hlnkc && fi.has_ino {
+                            ffl = ffl | FLAG_HARDLINK
+                            let fdev = if fi.has_dev { fi.dev } else { cur_dev }
+                            let ik = "${fdev}:${fi.ino}"
+                            if seen_ino.contains(ik) { fsz = 0i64 } else { let _ = seen_ino.insert(ik) }
+                        }
+                        let nidx = nodes.len().to_i32()
+                        nodes.push(Node {
+                            name: move fi.name, size: fsz, own_size: 0i64, mod_time: fi.mtime,
+                            file_count: 1i32, dir_count: 0i32, parent: parent_idx, children: Vec.new<i32>(),
+                            is_dir: false, flags: ffl,
+                        })
+                        nodes[parent_idx.to_u64()].children.push(nidx)
+                    } else {
+                        return .Err("import ncdu : élément d'arbre inattendu")
+                    }
+                }
+                .Some(_) => return .Err("import ncdu : séparateur attendu dans le répertoire")
+                .None => return .Err("import ncdu : export ncdu tronqué (fin des données à l'octet ${r.buf.len()})")
+            }
+        }
+    } else {
+        return .Err("import ncdu : arbre invalide")
+    }
+
+    // Closing ] of top-level array
+    match jr_expect(mut r, 93u8) { .Ok(_) => {}, .Err(e) => return .Err(e) }
+
+    let recent_root = aggregate_tree(mut nodes, 0i32, ts - RECENT_WINDOW_SECS)
+    let errs = Vec.new<ScanError>()
+    let err_count = 0i64
+    let ni = 0u64
+    while ni < nodes.len() {
+        if nodes[ni].is_dir && (nodes[ni].flags & FLAG_UNREADABLE) != 0u8 {
+            err_count = err_count + 1i64
+            if errs.len() < MAX_ERRORS {
+                errs.push(ScanError { path: node_path_bytes(nodes, ni.to_i32()), err: "illisible lors du scan" })
+            }
+        }
+        ni = ni + 1u64
+    }
+    errs.sort_by { (a: ScanError, b: ScanError) -> std.Ordering => cmp_bytes(a.path.view_of(), b.path.view_of()) }
+    let tf_cap = if top_n > 32i64 { top_n } else { 32i64 }
+    let top_files = top_files_from_tree(nodes, tf_cap)
+
+    .Ok(ScanResult {
+        nodes: move nodes,
+        root_idx: 0i32,
+        top_files: move top_files,
+        errors: move errs,
+        error_count: err_count,
+        recent_root: recent_root,
+        pinned: Map.new<i32, i64>(),
+        disk: disk,
+        host: host,
+    })
+}

@@ -1,0 +1,880 @@
+namespace disk_explorer
+
+pub struct DirJob {
+    pub raw_fd: i32,
+    pub name: Vec<u8>,
+    pub parent_worker: i32,
+    pub parent_local_idx: i32,
+    pub child_slot: u64,
+    pub parent_dev: u64,
+    pub own_size: i64,
+    pub mod_time: i64,
+    pub depth: i32,
+    pub path_if_ex: Vec<u8>,
+}
+
+pub struct WorkerErr {
+    pub local_idx: i32,
+    pub msg: str,
+}
+
+pub struct CrossLink {
+    pub parent_worker: i32,
+    pub parent_local_idx: i32,
+    pub child_slot: u64,
+    pub child_local_idx: i32,
+}
+
+pub struct WorkerOut {
+    pub worker_id: i32,
+    pub nodes: Vec<Node>,
+    pub links: Vec<LinkRef>,
+    pub errs: Vec<WorkerErr>,
+    pub error_count: i64,
+    pub cross_links: Vec<CrossLink>,
+}
+
+pub struct WalkOpts {
+    pub same_device: bool,
+    pub root_dev: u64,
+    pub excludes: Vec<Vec<u8>>,
+    pub n_workers: i64,
+    pub fd_budget: i64,
+}
+
+fn make_dirent_buf() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(131072u64)
+    let z = Vec.filled<u8>(131072u64, 0u8)
+    b.push_bytes(z.view_of())
+    b
+}
+
+fn slice_to_vec(s: [u8]) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(s.len())
+    for b in s { v.push(b) }
+    v
+}
+
+fn worker_add_err(mut out: WorkerOut, idx: i32, msg: str) {
+    out.error_count = out.error_count + 1i64
+    if out.errs.len() < MAX_ERRORS {
+        out.errs.push(WorkerErr { local_idx: idx, msg: msg.clone() })
+    }
+}
+
+fn walk_dir_fd(
+    move dir: std.os.DirFd,
+    node_idx: i32,
+    is_root: bool,
+    parent_dev: u64,
+    depth: i32,
+    path_if_ex: Vec<u8>,
+    opts: WalkOpts,
+    mut out: WorkerOut,
+    mut dirent_buf: std.bytes.Bytes,
+    mut st: std.sys.CStat,
+    ch: std.sync.Channel<DirJob>,
+    pending: std.sync.Atomic<i64>,
+    open_fds: std.sync.Atomic<i64>,
+    use_parallel: bool,
+) needs { std.os.Libc, std.os.FdAtSys } {
+    let fd = std.os.DirFd.raw_fd(dir)
+    let dir_st_res = try { std.os.BorrowedFd.fstat(dir.borrow())? }
+    let dir_st = match dir_st_res {
+        .Ok(s) => s,
+        .Err(e) => {
+            std.os.DirFd.close_quiet(move dir)
+            let _ = open_fds.fetch_add(-1i64, .Relaxed)
+            out.nodes[node_idx.to_u64()].flags = out.nodes[node_idx.to_u64()].flags | FLAG_UNREADABLE
+            worker_add_err(mut out, node_idx, describe_errno(e.code))
+            return
+        }
+    }
+    let dir_dev = std.sys.stat_dev(dir_st)
+    let dir_own = std.sys.stat_blocks(dir_st) * 512i64
+    out.nodes[node_idx.to_u64()].own_size = dir_own
+    out.nodes[node_idx.to_u64()].size = dir_own
+
+    let crossed = is_root || dir_dev != parent_dev
+    if crossed && !is_root {
+        if std.os.DirFd.is_linux_kernfs(dir) {
+            std.os.DirFd.close_quiet(move dir)
+            let _ = open_fds.fetch_add(-1i64, .Relaxed)
+            out.nodes[node_idx.to_u64()].own_size = 0i64
+            out.nodes[node_idx.to_u64()].size = 0i64
+            return
+        }
+        out.nodes[node_idx.to_u64()].flags = out.nodes[node_idx.to_u64()].flags | FLAG_MOUNT_ROOT
+    }
+
+    let has_excludes = opts.excludes.len() > 0u64
+    let stat_errs = 0i64
+    let first_stat_errno = 0i32
+    let sub_fds = Vec.new<i32>()
+    let sub_idxs = Vec.new<i32>()
+    let sub_paths = Vec.new<Vec<u8>>()
+    let read_failed = false
+    let read_errno = 0i32
+
+    while true {
+        let n_res = try { std.os.getdents64(fd, mut dirent_buf.slice_mut(0u64, 131072u64))? }
+        let n = match n_res {
+            .Ok(v) => v,
+            .Err(e) => {
+                read_failed = true
+                read_errno = e.code
+                break
+            }
+        }
+        if n <= 0i64 { break }
+        let nu = n.to_u64()
+        let off = 0u64
+        while off + 19u64 < nu {
+            let bv = dirent_buf.view_of()
+            let reclen = bv[off + 16u64].to_u64() | (bv[off + 17u64].to_u64() << 8u64)
+            if reclen < 20u64 || off + reclen > nu { break }
+            let name_off = off + 19u64
+            let max_end = off + reclen
+            let end = name_off
+            while end < max_end && bv[end] != 0u8 {
+                end = end + 1u64
+            }
+            let name_len = end - name_off
+            off = off + reclen
+            if name_len == 0u64 { continue }
+            if bv[name_off] == 46u8 {
+                if name_len == 1u64 { continue }
+                if name_len == 2u64 && bv[name_off + 1u64] == 46u8 { continue }
+            }
+
+            let fst = try { std.os.DirFd.fstatat_in(dir, dirent_buf, name_off, name_len, mut st, std.os.AT_SYMLINK_NOFOLLOW)? }
+            if fst is .Err(e) {
+                if e.code != std.os.ENOENT {
+                    stat_errs = stat_errs + 1i64
+                    if first_stat_errno == 0i32 { first_stat_errno = e.code }
+                }
+                continue
+            }
+            let ent_dev = std.sys.stat_dev(st)
+            if opts.same_device && opts.root_dev != 0u64 && ent_dev != opts.root_dev {
+                continue
+            }
+            let name_vec = slice_to_vec(dirent_buf.view_of()[name_off..name_off + name_len])
+            let child_path = if has_excludes { join_path_bytes(path_if_ex.view_of(), name_vec.view_of()) } else { Vec.new<u8>() }
+            if has_excludes && is_excluded_bytes(child_path.view_of(), opts.excludes) {
+                continue
+            }
+
+            let mode = std.sys.stat_mode(st)
+            let is_dir = (mode & S_IFMT) == S_IFDIR
+            let blocks_sz = std.sys.stat_blocks(st) * 512i64
+            let mtime = std.sys.stat_mtime(st).sec
+            let nlink = std.sys.stat_nlink(st)
+            let ino = std.sys.stat_ino(st)
+
+            if !is_dir {
+                let child_idx = out.nodes.len().to_i32()
+                let flags = if nlink > 1u64 { FLAG_HARDLINK } else { 0u8 }
+                out.nodes.push(Node {
+                    name: move name_vec,
+                    size: blocks_sz,
+                    own_size: 0i64,
+                    mod_time: mtime,
+                    file_count: 1i32,
+                    dir_count: 0i32,
+                    parent: node_idx,
+                    children: Vec.new<i32>(),
+                    is_dir: false,
+                    flags: flags,
+                })
+                out.nodes[node_idx.to_u64()].children.push(child_idx)
+                if nlink > 1u64 {
+                    out.links.push(LinkRef { node_idx: child_idx, dev: ent_dev, ino: ino, nlink: nlink })
+                }
+            } else {
+                let cdir_res = try { std.os.DirFd.open_dir_at_nofollow_in(dir, dirent_buf, name_off, name_len)? }
+                match cdir_res {
+                    .Ok(cdir) => {
+                        let raw_cfd = std.os.DirFd.into_raw(move cdir)
+                        let cur_fds = open_fds.load(.Relaxed)
+                        let cur_pend = pending.load(.Relaxed)
+                        if use_parallel && depth < 6i32 && cur_fds < opts.fd_budget && cur_pend < opts.n_workers * 4i64 {
+                            let _ = open_fds.fetch_add(1i64, .Relaxed)
+                            let _ = pending.fetch_add(1i64, .AcqRel)
+                            let cslot = out.nodes[node_idx.to_u64()].children.len()
+                            out.nodes[node_idx.to_u64()].children.push(-1i32)
+                            let job = DirJob {
+                                raw_fd: raw_cfd,
+                                name: move name_vec,
+                                parent_worker: out.worker_id,
+                                parent_local_idx: node_idx,
+                                child_slot: cslot,
+                                parent_dev: dir_dev,
+                                own_size: blocks_sz,
+                                mod_time: mtime,
+                                depth: depth + 1i32,
+                                path_if_ex: move child_path,
+                            }
+                            match ch.try_send(move job) {
+                                .Ok(_) => {}
+                                .Err(send_err) => {
+                                    let _ = pending.fetch_add(-1i64, .AcqRel)
+                                    let back = match send_err { .Full { item } => item, .Closed { item } => item }
+                                    let child_idx = out.nodes.len().to_i32()
+                                    out.nodes.push(Node {
+                                        name: move back.name,
+                                        size: blocks_sz,
+                                        own_size: blocks_sz,
+                                        mod_time: mtime,
+                                        file_count: 0i32,
+                                        dir_count: 0i32,
+                                        parent: node_idx,
+                                        children: Vec.new<i32>(),
+                                        is_dir: true,
+                                        flags: 0u8,
+                                    })
+                                    out.nodes[node_idx.to_u64()].children[cslot] = child_idx
+                                    sub_fds.push(back.raw_fd)
+                                    sub_idxs.push(child_idx)
+                                    sub_paths.push(move back.path_if_ex)
+                                }
+                            }
+                        } else {
+                            let _ = open_fds.fetch_add(1i64, .Relaxed)
+                            let child_idx = out.nodes.len().to_i32()
+                            out.nodes.push(Node {
+                                name: move name_vec,
+                                size: blocks_sz,
+                                own_size: blocks_sz,
+                                mod_time: mtime,
+                                file_count: 0i32,
+                                dir_count: 0i32,
+                                parent: node_idx,
+                                children: Vec.new<i32>(),
+                                is_dir: true,
+                                flags: 0u8,
+                            })
+                            out.nodes[node_idx.to_u64()].children.push(child_idx)
+                            sub_fds.push(raw_cfd)
+                            sub_idxs.push(child_idx)
+                            sub_paths.push(move child_path)
+                        }
+                    }
+                    .Err(e) => {
+                        let child_idx = out.nodes.len().to_i32()
+                        out.nodes.push(Node {
+                            name: move name_vec,
+                            size: 0i64,
+                            own_size: 0i64,
+                            mod_time: mtime,
+                            file_count: 0i32,
+                            dir_count: 0i32,
+                            parent: node_idx,
+                            children: Vec.new<i32>(),
+                            is_dir: true,
+                            flags: FLAG_UNREADABLE,
+                        })
+                        out.nodes[node_idx.to_u64()].children.push(child_idx)
+                        worker_add_err(mut out, child_idx, describe_errno(e.code))
+                    }
+                }
+            }
+        }
+    }
+
+    std.os.DirFd.close_quiet(move dir)
+    let _ = open_fds.fetch_add(-1i64, .Relaxed)
+
+    if read_failed {
+        out.nodes[node_idx.to_u64()].flags = out.nodes[node_idx.to_u64()].flags | FLAG_UNREADABLE
+        worker_add_err(mut out, node_idx, describe_errno(read_errno))
+    } else if stat_errs > 0i64 {
+        out.nodes[node_idx.to_u64()].flags = out.nodes[node_idx.to_u64()].flags | FLAG_UNREADABLE
+        let emsg = "${stat_errs} entrée(s) illisible(s) : ${describe_errno(first_stat_errno)}"
+        worker_add_err(mut out, node_idx, emsg)
+    }
+
+    let si = 0u64
+    while si < sub_fds.len() {
+        let cdir = std.os.DirFd.from_raw(sub_fds[si])
+        let cidx = sub_idxs[si]
+        let cp = sub_paths[si].clone()
+        walk_dir_fd(move cdir, cidx, false, dir_dev, depth + 1i32, cp, opts, mut out, mut dirent_buf, mut st, ch, pending, open_fds, use_parallel)
+        si = si + 1u64
+    }
+}
+
+fn node_chain(nodes: Vec<Node>, idx: i32) -> Vec<i32> {
+    let c = Vec.new<i32>()
+    let cur = idx
+    while cur >= 0i32 {
+        c.push(cur)
+        cur = nodes[cur.to_u64()].parent
+    }
+    // reverse
+    let i = 0u64
+    let j = c.len()
+    while i + 1u64 < j {
+        j = j - 1u64
+        let tmp = c[i]
+        c[i] = c[j]
+        c[j] = tmp
+        i = i + 1u64
+    }
+    c
+}
+
+fn cmp_node_paths(nodes: Vec<Node>, a: i32, b: i32) -> std.Ordering {
+    let ca = node_chain(nodes, a)
+    let cb = node_chain(nodes, b)
+    let n = if ca.len() < cb.len() { ca.len() } else { cb.len() }
+    let i = 0u64
+    while i < n {
+        if ca[i] != cb[i] {
+            let c = cmp_bytes(nodes[ca[i].to_u64()].name.view_of(), nodes[cb[i].to_u64()].name.view_of())
+            if !(c is std.Ordering.Equal) { return c }
+        }
+        i = i + 1u64
+    }
+    if ca.len() < cb.len() { return std.Ordering.Less }
+    if ca.len() > cb.len() { return std.Ordering.Greater }
+    std.Ordering.Equal
+}
+
+fn lca_group(nodes: Vec<Node>, group: [LinkRef]) -> i32 {
+    let base = node_chain(nodes, group[0].node_idx)
+    let depth = base.len()
+    let k = 1u64
+    while k < group.len() {
+        let ch = node_chain(nodes, group[k].node_idx)
+        let i = 0u64
+        while i < depth && i < ch.len() && base[i] == ch[i] {
+            i = i + 1u64
+        }
+        depth = i
+        k = k + 1u64
+    }
+    if depth == 0u64 { return -1i32 }
+    base[depth - 1u64]
+}
+
+pub fn attribute_hardlinks(mut nodes: Vec<Node>, mut links: Vec<LinkRef>) -> Map<i32, i64> {
+    let pinned = Map.new<i32, i64>()
+    if links.len() == 0u64 { return pinned }
+    links.sort_by { (a: LinkRef, b: LinkRef) -> std.Ordering =>
+        if a.dev < b.dev { std.Ordering.Less }
+        else if a.dev > b.dev { std.Ordering.Greater }
+        else if a.ino < b.ino { std.Ordering.Less }
+        else if a.ino > b.ino { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    let start = 0u64
+    while start < links.len() {
+        let end = start + 1u64
+        while end < links.len() && links[end].dev == links[start].dev && links[end].ino == links[start].ino {
+            end = end + 1u64
+        }
+        let canon = links[start].node_idx
+        let k = start + 1u64
+        while k < end {
+            if cmp_node_paths(nodes, links[k].node_idx, canon) is std.Ordering.Less {
+                canon = links[k].node_idx
+            }
+            k = k + 1u64
+        }
+        let sz = nodes[canon.to_u64()].size
+        let j = start
+        while j < end {
+            let ni = links[j].node_idx
+            if ni != canon {
+                nodes[ni.to_u64()].size = 0i64
+            }
+            j = j + 1u64
+        }
+        if sz > 0i64 {
+            let group_len = end - start
+            let stop = if group_len >= links[start].nlink {
+                lca_group(nodes, links.view_of()[start..end])
+            } else {
+                -1i32
+            }
+            let anc = canon
+            while anc >= 0i32 && anc != stop {
+                let prev = match pinned.get_view(anc) { .Some(v) => v, .None => 0i64 }
+                pinned.insert(anc, prev + sz)
+                anc = nodes[anc.to_u64()].parent
+            }
+        }
+        start = end
+    }
+    pinned
+}
+
+fn heap_sift_up(mut h: Vec<i32>, nodes: Vec<Node>, start: u64) {
+    let i = start
+    while i > 0u64 {
+        let p = (i - 1u64) / 2u64
+        if nodes[h[i].to_u64()].size < nodes[h[p].to_u64()].size {
+            let tmp = h[i]
+            h[i] = h[p]
+            h[p] = tmp
+            i = p
+        } else {
+            break
+        }
+    }
+}
+
+fn heap_sift_down(mut h: Vec<i32>, nodes: Vec<Node>, start: u64) {
+    let n = h.len()
+    let i = start
+    while true {
+        let l = 2u64 * i + 1u64
+        if l >= n { break }
+        let smallest = l
+        let r = l + 1u64
+        if r < n && nodes[h[r].to_u64()].size < nodes[h[l].to_u64()].size {
+            smallest = r
+        }
+        if nodes[h[smallest].to_u64()].size < nodes[h[i].to_u64()].size {
+            let tmp = h[i]
+            h[i] = h[smallest]
+            h[smallest] = tmp
+            i = smallest
+        } else {
+            break
+        }
+    }
+}
+
+fn collect_top_dfs(nodes: Vec<Node>, idx: i32, cap: u64, mut h: Vec<i32>) {
+    let u = idx.to_u64()
+    if !nodes[u].is_dir {
+        let sz = nodes[u].size
+        if sz > 0i64 && cap > 0u64 {
+            if h.len() < cap {
+                h.push(idx)
+                heap_sift_up(mut h, nodes, h.len() - 1u64)
+            } else if nodes[h[0].to_u64()].size < sz {
+                h[0] = idx
+                heap_sift_down(mut h, nodes, 0u64)
+            }
+        }
+        return
+    }
+    for c in nodes[u].children {
+        collect_top_dfs(nodes, c, cap, mut h)
+    }
+}
+
+pub fn top_files_from_tree(nodes: Vec<Node>, top_n: i64) -> Vec<i32> {
+    let cap = if top_n > 0i64 { top_n.to_u64() } else { 32u64 }
+    let h = Vec.with_capacity<i32>(cap)
+    if nodes.len() > 0u64 {
+        collect_top_dfs(nodes, 0i32, cap, mut h)
+    }
+    let out = Vec.filled<i32>(h.len(), 0i32)
+    let i = h.len()
+    while i > 0u64 {
+        i = i - 1u64
+        out[i] = h[0]
+        let last = h.pop() ?? 0i32
+        if h.len() > 0u64 {
+            h[0] = last
+            heap_sift_down(mut h, nodes, 0u64)
+        }
+    }
+    out
+}
+pub fn aggregate_tree(mut nodes: Vec<Node>, root_idx: i32, recent_since: i64) -> i64 {
+    // Post-order iterative traversal so deep trees never blow stack
+    let order = Vec.with_capacity<i32>(nodes.len())
+    let stack = Vec.new<i32>()
+    stack.push(root_idx)
+    while stack.len() > 0u64 {
+        let cur = stack.pop() ?? -1i32
+        if cur < 0i32 { break }
+        order.push(cur)
+        if nodes[cur.to_u64()].is_dir {
+            for c in nodes[cur.to_u64()].children {
+                stack.push(c)
+            }
+        }
+    }
+    let recent = Vec.filled<i64>(nodes.len(), 0i64)
+    let i = order.len()
+    while i > 0u64 {
+        i = i - 1u64
+        let idx = order[i]
+        let u = idx.to_u64()
+        if !nodes[u].is_dir {
+            if nodes[u].size > 0i64 && nodes[u].mod_time >= recent_since {
+                recent[u] = nodes[u].size
+            }
+        } else {
+            let own = nodes[u].own_size
+            let sz = own
+            let files = 0i64
+            let dirs = 0i64
+            let rec = 0i64
+            let partial = false
+            let ci = 0u64
+            let clen = nodes[u].children.len()
+            while ci < clen {
+                let c = nodes[u].children[ci]
+                let cu = c.to_u64()
+                sz = sz + nodes[cu].size
+                rec = rec + recent[cu]
+                if nodes[cu].is_dir {
+                    files = files + nodes[cu].file_count.to_i64()
+                    dirs = dirs + 1i64 + nodes[cu].dir_count.to_i64()
+                    if is_incomplete(nodes[cu].flags) { partial = true }
+                } else {
+                    files = files + 1i64
+                }
+                ci = ci + 1u64
+            }
+            nodes[u].size = sz
+            nodes[u].file_count = files.to_i32()
+            nodes[u].dir_count = dirs.to_i32()
+            if partial {
+                nodes[u].flags = nodes[u].flags | FLAG_PARTIAL
+            }
+            recent[u] = rec
+        }
+    }
+    recent[root_idx.to_u64()]
+}
+
+pub fn scan_local(
+    abs_path: Vec<u8>,
+    same_device: bool,
+    excludes: Vec<Vec<u8>>,
+    req_workers: i64,
+    top_n: i64,
+    now_sec: i64,
+    disk: DiskInfo,
+    host: str,
+) -> Result<ScanResult, str> needs { std.os.Libc, std.os.FdAtSys, std.tasks.Tasks, DeSys } {
+    // Check root with AT_FDCWD fstatat_bytes (lstat equivalent)
+    let cwd_dir = std.os.DirFd.from_raw(std.os.AT_FDCWD)
+    let root_st_res = try { std.os.DirFd.fstatat_bytes(cwd_dir, abs_path.view_of(), std.os.AT_SYMLINK_NOFOLLOW)? }
+    let _ = std.os.DirFd.into_raw(move cwd_dir)
+    let root_st = match root_st_res {
+        .Ok(s) => s,
+        .Err(e) => {
+            let pb = std.bytes.Bytes.new()
+            append_textsafe(mut pb, abs_path.view_of())
+            let ps = pb.to_str() ?? ""
+            return .Err("${ps} : ${describe_errno(e.code)}")
+        }
+    }
+    let root_dev = std.sys.stat_dev(root_st)
+    let root_mode = std.sys.stat_mode(root_st)
+    let root_is_dir = (root_mode & S_IFMT) == S_IFDIR
+    let root_blocks = std.sys.stat_blocks(root_st) * 512i64
+    let root_mtime = std.sys.stat_mtime(root_st).sec
+
+    if !root_is_dir {
+        let nodes = Vec.new<Node>()
+        nodes.push(Node {
+            name: abs_path.clone(),
+            size: root_blocks,
+            own_size: 0i64,
+            mod_time: root_mtime,
+            file_count: 1i32,
+            dir_count: 0i32,
+            parent: -1i32,
+            children: Vec.new<i32>(),
+            is_dir: false,
+            flags: 0u8,
+        })
+        let tf = if root_blocks > 0i64 { [0i32].to_vec() } else { Vec.new<i32>() }
+        let rec = if root_blocks > 0i64 && root_mtime >= now_sec - RECENT_WINDOW_SECS { root_blocks } else { 0i64 }
+        return .Ok(ScanResult {
+            nodes: move nodes,
+            root_idx: 0i32,
+            top_files: move tf,
+            errors: Vec.new<ScanError>(),
+            error_count: 0i64,
+            recent_root: rec,
+            pinned: Map.new<i32, i64>(),
+            disk: disk,
+            host: host.clone(),
+        })
+    }
+
+    let root_dir_res = try { std.os.DirFd.open_dir_bytes(abs_path.view_of())? }
+    let root_dir = match root_dir_res {
+        .Ok(d) => d,
+        .Err(e) => {
+            let pb = std.bytes.Bytes.new()
+            append_textsafe(mut pb, abs_path.view_of())
+            let ps = pb.to_str() ?? ""
+            return .Err("${ps} : ${describe_errno(e.code)}")
+        }
+    }
+
+    let nofile = DeSys.de_nofile_soft()
+    let fd_budget = if nofile > 64i64 { nofile - 32i64 } else { 32i64 }
+    if fd_budget > 512i64 { fd_budget = 512i64 }
+    let width = std.tasks.Tasks.width().to_i64()
+    let n_workers = if req_workers > 0i64 { req_workers } else { width * 2i64 }
+    if n_workers > 64i64 { n_workers = 64i64 }
+    if n_workers < 1i64 { n_workers = 1i64 }
+    let use_parallel = n_workers > 1i64
+
+    let opts = WalkOpts {
+        same_device: same_device,
+        root_dev: root_dev,
+        excludes: excludes.clone(),
+        n_workers: n_workers,
+        fd_budget: fd_budget,
+    }
+
+    let ch = std.sync.Channel.new<DirJob>((n_workers * 8i64).to_u64())
+    let pending = std.sync.Atomic.new(1i64)
+    let open_fds = std.sync.Atomic.new(1i64)
+    let raw_root_fd = std.os.DirFd.into_raw(move root_dir)
+    let root_name = abs_path.clone()
+
+    let worker_outs = Vec.new<WorkerOut>()
+    if !use_parallel {
+        let w0 = WorkerOut {
+            worker_id: 0i32,
+            nodes: Vec.with_capacity<Node>(1024u64),
+            links: Vec.new<LinkRef>(),
+            errs: Vec.new<WorkerErr>(),
+            error_count: 0i64,
+            cross_links: Vec.new<CrossLink>(),
+        }
+        w0.nodes.push(Node {
+            name: move root_name,
+            size: root_blocks,
+            own_size: root_blocks,
+            mod_time: root_mtime,
+            file_count: 0i32,
+            dir_count: 0i32,
+            parent: -1i32,
+            children: Vec.new<i32>(),
+            is_dir: true,
+            flags: 0u8,
+        })
+        let dbuf = make_dirent_buf()
+        let st = std.sys.stat_of(0u16, 0i64)
+        let rdir = std.os.DirFd.from_raw(raw_root_fd)
+        walk_dir_fd(move rdir, 0i32, true, root_dev, 0i32, abs_path, opts, mut w0, mut dbuf, mut st, ch, pending, open_fds, false)
+        worker_outs.push(move w0)
+    } else {
+        let outs_mutex = std.sync.Mutex.new(Vec.new<WorkerOut>())
+        scope {
+            // Spawn n_workers - 1 background workers
+            let tasks = Vec.new<std.tasks.Task<(), std.tasks.NoError>>()
+            let wi = 1i32
+            while wi < n_workers.to_i32() {
+                let wid = wi
+
+                let t = fork {
+                    let w = WorkerOut {
+                        worker_id: wid,
+                        nodes: Vec.with_capacity<Node>(1024u64),
+                        links: Vec.new<LinkRef>(),
+                        errs: Vec.new<WorkerErr>(),
+                        error_count: 0i64,
+                        cross_links: Vec.new<CrossLink>(),
+                    }
+                    let dbuf = make_dirent_buf()
+                    let st = std.sys.stat_of(0u16, 0i64)
+                    while true {
+                        let job_res = try { ch.recv()? }
+                        let job = match job_res {
+                            .Ok(j) => j,
+                            .Err(_) => { break }
+                        }
+                        let cidx = w.nodes.len().to_i32()
+                        w.nodes.push(Node {
+                            name: move job.name,
+                            size: job.own_size,
+                            own_size: job.own_size,
+                            mod_time: job.mod_time,
+                            file_count: 0i32,
+                            dir_count: 0i32,
+                            parent: -1i32,
+                            children: Vec.new<i32>(),
+                            is_dir: true,
+                            flags: 0u8,
+                        })
+                        w.cross_links.push(CrossLink {
+                            parent_worker: job.parent_worker,
+                            parent_local_idx: job.parent_local_idx,
+                            child_slot: job.child_slot,
+                            child_local_idx: cidx,
+                        })
+                        let d = std.os.DirFd.from_raw(job.raw_fd)
+                        walk_dir_fd(move d, cidx, false, job.parent_dev, job.depth, job.path_if_ex, opts, mut w, mut dbuf, mut st, ch, pending, open_fds, true)
+                        if pending.fetch_add(-1i64, .AcqRel) == 1i64 {
+                            std.sync.Channel.close(ch)
+                        }
+                    }
+                    outs_mutex.with { mut v => v.push(move w) }
+                }
+                tasks.push(move t)
+                wi = wi + 1i32
+            }
+            // Worker 0 processes root then joins the channel loop
+            let w0 = WorkerOut {
+                worker_id: 0i32,
+                nodes: Vec.with_capacity<Node>(1024u64),
+                links: Vec.new<LinkRef>(),
+                errs: Vec.new<WorkerErr>(),
+                error_count: 0i64,
+                cross_links: Vec.new<CrossLink>(),
+            }
+            w0.nodes.push(Node {
+                name: move root_name,
+                size: root_blocks,
+                own_size: root_blocks,
+                mod_time: root_mtime,
+                file_count: 0i32,
+                dir_count: 0i32,
+                parent: -1i32,
+                children: Vec.new<i32>(),
+                is_dir: true,
+                flags: 0u8,
+            })
+            let dbuf0 = make_dirent_buf()
+            let st0 = std.sys.stat_of(0u16, 0i64)
+            let rdir = std.os.DirFd.from_raw(raw_root_fd)
+            walk_dir_fd(move rdir, 0i32, true, root_dev, 0i32, abs_path, opts, mut w0, mut dbuf0, mut st0, ch, pending, open_fds, true)
+            if pending.fetch_add(-1i64, .AcqRel) == 1i64 {
+                std.sync.Channel.close(ch)
+            }
+            while true {
+                let job_res = try { ch.recv()? }
+                let job = match job_res {
+                    .Ok(j) => j,
+                    .Err(_) => { break }
+                }
+                let cidx = w0.nodes.len().to_i32()
+                w0.nodes.push(Node {
+                    name: move job.name,
+                    size: job.own_size,
+                    own_size: job.own_size,
+                    mod_time: job.mod_time,
+                    file_count: 0i32,
+                    dir_count: 0i32,
+                    parent: -1i32,
+                    children: Vec.new<i32>(),
+                    is_dir: true,
+                    flags: 0u8,
+                })
+                w0.cross_links.push(CrossLink {
+                    parent_worker: job.parent_worker,
+                    parent_local_idx: job.parent_local_idx,
+                    child_slot: job.child_slot,
+                    child_local_idx: cidx,
+                })
+                let d = std.os.DirFd.from_raw(job.raw_fd)
+                walk_dir_fd(move d, cidx, false, job.parent_dev, job.depth, job.path_if_ex, opts, mut w0, mut dbuf0, mut st0, ch, pending, open_fds, true)
+                if pending.fetch_add(-1i64, .AcqRel) == 1i64 {
+                    std.sync.Channel.close(ch)
+                }
+            }
+            outs_mutex.with { mut v => v.push(move w0) }
+            for t in move tasks {
+                std.tasks.Task.join_ok(move t)
+            }
+        }
+        worker_outs = std.sync.Mutex.into_inner(move outs_mutex)
+    }
+    std.sync.Channel.release(move ch)
+    let _ = std.sync.Atomic.into_inner(move pending)
+    let _ = std.sync.Atomic.into_inner(move open_fds)
+
+    // Sort worker_outs by worker_id so worker 0 is at offset 0 (root_idx = 0)
+    worker_outs.sort_by { (a: WorkerOut, b: WorkerOut) -> std.Ordering =>
+        if a.worker_id < b.worker_id { std.Ordering.Less }
+        else if a.worker_id > b.worker_id { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    let base_off = Vec.filled<i32>(n_workers.to_u64(), 0i32)
+    let total_nodes = 0u64
+    for w in worker_outs {
+        base_off[w.worker_id.to_u64()] = total_nodes.to_i32()
+        total_nodes = total_nodes + w.nodes.len()
+    }
+    let all_nodes = Vec.with_capacity<Node>(total_nodes)
+    let all_links = Vec.new<LinkRef>()
+    let raw_errs = Vec.new<(i32, str)>()
+    let all_cross = Vec.new<(i32, u64, i32)>()
+    let total_err_count = 0i64
+    for w in move worker_outs {
+        let off = base_off[w.worker_id.to_u64()]
+        total_err_count = total_err_count + w.error_count
+        for l in w.links {
+            all_links.push(LinkRef { node_idx: l.node_idx + off, dev: l.dev, ino: l.ino, nlink: l.nlink })
+        }
+        for e in w.errs {
+            raw_errs.push((e.local_idx + off, e.msg.clone()))
+        }
+        for cl in w.cross_links {
+            let p_glob = base_off[cl.parent_worker.to_u64()] + cl.parent_local_idx
+            let c_glob = off + cl.child_local_idx
+            all_cross.push((p_glob, cl.child_slot, c_glob))
+        }
+        for n in move w.nodes {
+            let p = if n.parent >= 0i32 { n.parent + off } else { -1i32 }
+            let kids = Vec.with_capacity<i32>(n.children.len())
+            for c in n.children { kids.push(if c >= 0i32 { c + off } else { -1i32 }) }
+            all_nodes.push(Node {
+                name: move n.name,
+                size: n.size,
+                own_size: n.own_size,
+                mod_time: n.mod_time,
+                file_count: n.file_count,
+                dir_count: n.dir_count,
+                parent: p,
+                children: move kids,
+                is_dir: n.is_dir,
+                flags: n.flags,
+            })
+        }
+    }
+    // Stitch cross-worker links
+    for pair in all_cross {
+        let p_glob = pair.0
+        let cslot = pair.1
+        let c_glob = pair.2
+        all_nodes[c_glob.to_u64()].parent = p_glob
+        all_nodes[p_glob.to_u64()].children[cslot] = c_glob
+    }
+
+    // Reconstruct error paths (only on errors, never on hot path)
+    let scan_errs = Vec.with_capacity<ScanError>(raw_errs.len())
+    for re in raw_errs {
+        scan_errs.push(ScanError { path: node_path_bytes(all_nodes, re.0), err: re.1.clone() })
+    }
+    scan_errs.sort_by { (a: ScanError, b: ScanError) -> std.Ordering =>
+        cmp_bytes(a.path.view_of(), b.path.view_of())
+    }
+    if scan_errs.len() > MAX_ERRORS {
+        scan_errs.truncate(MAX_ERRORS)
+    }
+
+    let pinned = attribute_hardlinks(mut all_nodes, mut all_links)
+    let recent_root = aggregate_tree(mut all_nodes, 0i32, now_sec - RECENT_WINDOW_SECS)
+    let tf_cap = if top_n > 32i64 { top_n } else { 32i64 }
+    let top_files = top_files_from_tree(all_nodes, tf_cap)
+
+    .Ok(ScanResult {
+        nodes: move all_nodes,
+        root_idx: 0i32,
+        top_files: move top_files,
+        errors: move scan_errs,
+        error_count: total_err_count,
+        recent_root: recent_root,
+        pinned: move pinned,
+        disk: disk,
+        host: host.clone(),
+    })
+}

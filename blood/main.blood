@@ -1,0 +1,367 @@
+namespace disk_explorer
+
+fn get_cwd_bytes() -> Vec<u8> needs { DeSys } {
+    let buf = Vec.filled<u8>(4096u64, 0u8)
+    let n = DeSys.de_getcwd(mut buf)
+    if n > 0i64 {
+        buf.truncate(n.to_u64())
+        buf
+    } else {
+        std.bytes.of_str(".")
+    }
+}
+
+fn get_hostname() -> str needs { DeSys } {
+    let buf = Vec.filled<u8>(256u64, 0u8)
+    let n = DeSys.de_gethostname(mut buf)
+    if n > 0i64 {
+        buf.truncate(n.to_u64())
+        std.text.from_utf8(buf) ?? ""
+    } else {
+        ""
+    }
+}
+
+fn get_disk_info(path_str: str) -> DiskInfo needs { DeSys } {
+    let di = provide { std.mem.Arena } {
+        let cs_res = try { std.ffi.CStr.from_str(path_str)? }
+        match cs_res {
+            .Ok(cs) => DeSys.de_statfs(cs),
+            .Err(_) => DeDiskInfo { total: 0i64, used: 0i64, avail: 0i64, ok: 0i32 }
+        }
+    }
+    if di.ok != 0i32 {
+        DiskInfo { total: di.total, used: di.used, avail: di.avail }
+    } else {
+        DiskInfo { total: 0i64, used: 0i64, avail: 0i64 }
+    }
+}
+
+fn normalize_abs_path(p: str) -> Vec<u8> needs { DeSys } {
+    let raw = if p.starts_with("/") {
+        std.bytes.of_str(p)
+    } else {
+        let cwd = get_cwd_bytes()
+        join_path_bytes(cwd.view_of(), std.bytes.of_str(p).view_of())
+    }
+    // Clean "." and ".." and redundant "/"
+    let parts = Vec.new<Vec<u8>>()
+    let i = 0u64
+    while i < raw.len() {
+        while i < raw.len() && raw[i] == 47u8 { i = i + 1u64 }
+        let start = i
+        while i < raw.len() && raw[i] != 47u8 { i = i + 1u64 }
+        let len = i - start
+        if len == 0u64 { continue }
+        if len == 1u64 && raw[start] == 46u8 { continue }
+        if len == 2u64 && raw[start] == 46u8 && raw[start + 1u64] == 46u8 {
+            if parts.len() > 0u64 { let _ = parts.pop() ?? Vec.new<u8>() }
+            continue
+        }
+        let seg = Vec.with_capacity<u8>(len)
+        let k = 0u64
+        while k < len { seg.push(raw[start + k]); k = k + 1u64 }
+        parts.push(move seg)
+    }
+    let out = Vec.new<u8>()
+    if parts.len() == 0u64 {
+        out.push(47u8)
+        return out
+    }
+    for seg in parts {
+        out.push(47u8)
+        for b in seg { out.push(b) }
+    }
+    out
+}
+
+fn default_config() -> Config {
+    Config {
+        mode: "global",
+        excludes: Vec.new<Vec<u8>>(),
+        do_summary: false,
+        do_report: false,
+        do_tree: false,
+        do_json: false,
+        do_why: false,
+        do_update: false,
+        show_version: false,
+        show_help: false,
+        tree_depth: 3i64,
+        top_n: 20i64,
+        report_dir: ".",
+        scan_workers: 0i64,
+        no_snapshot: false,
+        read_only: false,
+        path: ".",
+        path_given: false,
+        export_file: "",
+        import_file: "",
+        prom_file: "",
+        prom_depth: 2i64,
+        has_ssh: false,
+    }
+}
+
+fn split_flag(arg: str) -> (str, Option<str>) {
+    let s = if arg.starts_with("--") { arg[2..arg.len()].clone() } else if arg.starts_with("-") { arg[1..arg.len()].clone() } else { arg.clone() }
+    let eq = try { s.find("=")? }
+    match eq {
+        .Ok(pos) => (s[0..pos].clone(), .Some(s[pos + 1u64..s.len()].clone())),
+        .Err(_) => (s, .None)
+    }
+}
+
+fn parse_args(args: Vec<str>) -> Result<Config, str> needs { DeSys } {
+    let cfg = default_config()
+    let raw_excludes = Vec.new<str>()
+    let positionals = Vec.new<str>()
+    let after_dd = false
+    let i = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if after_dd {
+            positionals.push(a.clone())
+            i = i + 1u64
+            continue
+        }
+        if a == "--" {
+            after_dd = true
+            i = i + 1u64
+            continue
+        }
+        if !a.starts_with("-") || a == "-" {
+            positionals.push(a.clone())
+            i = i + 1u64
+            continue
+        }
+        let (name, val_opt) = split_flag(a)
+        if name == "h" || name == "help" {
+            cfg.show_help = true
+            return .Ok(cfg)
+        } else if name == "version" {
+            cfg.show_version = true
+        } else if name == "update" {
+            cfg.do_update = true
+        } else if name == "summary" {
+            cfg.do_summary = true
+        } else if name == "report" {
+            cfg.do_report = true
+        } else if name == "tree" {
+            cfg.do_tree = true
+        } else if name == "json" {
+            cfg.do_json = true
+        } else if name == "why" {
+            cfg.do_why = true
+        } else if name == "no-snapshot" {
+            cfg.no_snapshot = true
+        } else if name == "read-only" {
+            cfg.read_only = true
+        } else if name == "ssh-sudo" {
+            cfg.has_ssh = true
+        } else if name == "mode" || name == "exclude" || name == "tree-depth" || name == "top" || name == "report-dir" || name == "scan-workers" || name == "export" || name == "import" || name == "prom" || name == "prom-depth" || name == "ssh" || name == "hosts-file" || name == "ssh-opt" || name == "ssh-binary" || name == "ssh-jobs" || name == "ssh-timeout" {
+            let v = match val_opt {
+                .Some(s) => s,
+                .None => {
+                    if i + 1u64 >= args.len() { return .Err("flag needs an argument: -${name}") }
+                    i = i + 1u64
+                    args[i].clone()
+                }
+            }
+            if name == "mode" { cfg.mode = v }
+            else if name == "exclude" {
+                if v.len() == 0u64 { return .Err("le chemin à exclure ne peut pas être vide") }
+                raw_excludes.push(v)
+            } else if name == "tree-depth" {
+                let n: Option<i64> = try { std.num.parse_i64(v)? }
+                match n { .Some(x) => { cfg.tree_depth = x }, .None => return .Err("valeur invalide pour --tree-depth : ${v}") }
+            } else if name == "top" {
+                let n: Option<i64> = try { std.num.parse_i64(v)? }
+                match n { .Some(x) => { cfg.top_n = x }, .None => return .Err("valeur invalide pour --top : ${v}") }
+            } else if name == "report-dir" { cfg.report_dir = v }
+            else if name == "scan-workers" {
+                let n: Option<i64> = try { std.num.parse_i64(v)? }
+                match n { .Some(x) => { cfg.scan_workers = x }, .None => return .Err("valeur invalide pour --scan-workers : ${v}") }
+            } else if name == "export" { cfg.export_file = v }
+            else if name == "import" { cfg.import_file = v }
+            else if name == "prom" { cfg.prom_file = v }
+            else if name == "prom-depth" {
+                let n: Option<i64> = try { std.num.parse_i64(v)? }
+                match n { .Some(x) => { cfg.prom_depth = x }, .None => return .Err("valeur invalide pour --prom-depth : ${v}") }
+            } else if name == "ssh" || name == "hosts-file" {
+                cfg.has_ssh = true
+            }
+        } else {
+            return .Err("flag provided but not defined: -${name}")
+        }
+        i = i + 1u64
+    }
+
+    if cfg.scan_workers < 0i64 || cfg.scan_workers > 64i64 {
+        return .Err("--scan-workers doit être entre 0 et 64")
+    }
+    if cfg.mode != "global" && cfg.mode != "partition" {
+        return .Err("--mode invalide ${cfg.mode} (global ou partition)")
+    }
+    if cfg.top_n < 1i64 {
+        return .Err("--top doit être >= 1")
+    }
+    if positionals.len() == 1u64 {
+        cfg.path = positionals[0].clone()
+        cfg.path_given = true
+    } else if positionals.len() > 1u64 {
+        return .Err("un seul chemin attendu")
+    }
+    if cfg.export_file == "-" && (cfg.do_summary || cfg.do_json || cfg.do_tree) {
+        return .Err("--export - occupe la sortie standard : incompatible avec --summary/--json/--tree")
+    }
+    for ex in raw_excludes {
+        cfg.excludes.push(normalize_abs_path(ex))
+    }
+    .Ok(cfg)
+}
+
+fn usage_text() -> str {
+    "Usage: disk-explorer [OPTIONS] [PATH]\n  --mode global|partition\n  --exclude PATH\n  --summary | --report | --tree | --json\n  --tree-depth N  --top N  --report-dir DIR  --scan-workers N  --no-snapshot\n  --export FILE  --import FILE  --prom FILE  --prom-depth N\n  --version  --help\n"
+}
+
+fn report_safe_name(root_path: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < root_path.len() && out.len() < 64u64 {
+        let c = root_path[i]
+        let ok = (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 45u8 || c == 95u8
+        if ok { out.push_byte(c) } else { out.push_byte(95u8) }
+        i = i + 1u64
+    }
+    if out.len() == 0u64 { return "root" }
+    out.to_str() ?? "root"
+}
+
+fn run_cli() -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.os.FdAtSys, std.tasks.Tasks, DeSys } {
+    let args = std.os.args()
+    let cfg = match parse_args(args) {
+        .Ok(c) => c,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("Erreur : ${e}")
+            return EXIT_USAGE
+        }
+    }
+    if cfg.show_help {
+        let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(usage_text()).view_of())? }
+        return EXIT_OK
+    }
+    if cfg.show_version {
+        let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("disk-explorer ${VERSION}\n").view_of())? }
+        return EXIT_OK
+    }
+    if cfg.do_update {
+        std.sys.Stdio.eprintln("Erreur : --update non couvert dans le prototype Blood")
+        return EXIT_FATAL
+    }
+    if cfg.has_ssh {
+        std.sys.Stdio.eprintln("Erreur : le mode SSH distant (--ssh/--hosts-file) n'est pas couvert dans le prototype Blood")
+        return EXIT_USAGE
+    }
+    if cfg.do_why {
+        std.sys.Stdio.eprintln("Erreur : --why n'est pas couvert dans le prototype Blood")
+        return EXIT_USAGE
+    }
+
+    let now_ns = std.time.wall_ns()
+    let now_sec = now_ns / 1000000000i64
+    let now_ts = std.time.Timestamp { ns: now_ns }
+
+    let res = if cfg.import_file.len() > 0u64 {
+        let raw_res: Result<Vec<u8>, str> = if cfg.import_file == "-" {
+            let b_res = try { std.sys.Stdio.read_all_bytes(std.u64.MAX)? }
+            match b_res { .Ok(b) => .Ok(std.bytes.Bytes.into_vec(move b)), .Err(e) => .Err("lecture stdin : ${e.kind.message()}") }
+        } else {
+            let f_res = try { std.sys.Fs.read(cfg.import_file)? }
+            match f_res { .Ok(v) => .Ok(v), .Err(e) => .Err("ouverture ${cfg.import_file} : ${e.kind.message()}") }
+        }
+        let raw = match raw_res {
+            .Ok(v) => v,
+            .Err(e) => { std.sys.Stdio.eprintln("Erreur : ${e}"); return EXIT_FATAL }
+        }
+        match read_ncdu(move raw, cfg.top_n, now_sec) {
+            .Ok(r) => r,
+            .Err(e) => { std.sys.Stdio.eprintln("Erreur : ${e}"); return EXIT_FATAL }
+        }
+    } else {
+        let abs_path = normalize_abs_path(cfg.path)
+        let disk = get_disk_info(cfg.path)
+        let host = get_hostname()
+        match scan_local(abs_path, cfg.mode == "partition", cfg.excludes, cfg.scan_workers, cfg.top_n, now_sec, disk, host) {
+            .Ok(r) => r,
+            .Err(e) => { std.sys.Stdio.eprintln("Erreur : ${e}"); return EXIT_FATAL }
+        }
+    }
+
+    let code = if res.error_count > 0i64 { EXIT_PARTIAL } else { EXIT_OK }
+
+    if cfg.export_file.len() > 0u64 {
+        let ncdu_b = render_ncdu(res, VERSION, now_sec)
+        if cfg.export_file == "-" {
+            let w = try { std.sys.Stdio.write_out(ncdu_b.view_of())? }
+            if w is .Err(e) { std.sys.Stdio.eprintln("Erreur : ${e.kind.message()}"); return EXIT_FATAL }
+        } else {
+            let w = try { std.sys.Fs.write_atomic(cfg.export_file, ncdu_b.view_of())? }
+            if w is .Err(e) { std.sys.Stdio.eprintln("Erreur : ${e.kind.message()}"); return EXIT_FATAL }
+        }
+    }
+
+    if cfg.prom_file.len() > 0u64 {
+        let prom_b = render_prom(res, cfg.prom_depth, now_sec)
+        let w = try { std.sys.Fs.write_atomic(cfg.prom_file, prom_b.view_of())? }
+        if w is .Err(e) { std.sys.Stdio.eprintln("Erreur : ${e.kind.message()}"); return EXIT_FATAL }
+    }
+
+    if cfg.do_report {
+        let _ = try { std.sys.Fs.make_dir_all(cfg.report_dir)? }
+        let dt_res = try { std.time.local(now_ts)? }
+        let dt = match dt_res { .Ok(d) => d, .Err(_) => std.time.utc(now_ts) }
+        let ts_s = "${std.time.format_date(dt.date)}_${std.time.format_time(dt.time).replace(":", "-")}"
+        let safe = report_safe_name(node_path_bytes(res.nodes, res.root_idx).view_of())
+        let rpath = std.path.join(cfg.report_dir, "Report_${safe}_${ts_s}.txt")
+        let sum_b = render_summary(res, cfg.top_n, now_ts)
+        let w = try { std.sys.Fs.write_atomic(rpath, sum_b.view_of())? }
+        if w is .Err(e) { std.sys.Stdio.eprintln("Erreur : ${e.kind.message()}"); return EXIT_FATAL }
+        let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("Rapport créé : ${rpath}\n").view_of())? }
+    }
+
+    if cfg.do_json {
+        let jb = render_json(res, cfg.top_n, now_ts)
+        let w = try { std.sys.Stdio.write_out(jb.view_of())? }
+        if w is .Err(e) { std.sys.Stdio.eprintln("Erreur : ${e.kind.message()}"); return EXIT_FATAL }
+    } else if cfg.do_tree {
+        let tb = render_tree(res, cfg.tree_depth)
+        let w = try { std.sys.Stdio.write_out(tb.view_of())? }
+        if w is .Err(e) { std.sys.Stdio.eprintln("Erreur : ${e.kind.message()}"); return EXIT_FATAL }
+        if res.error_count > 0i64 {
+            std.sys.Stdio.eprintln("Avertissement : ${res.error_count} dossier(s) illisible(s), tailles sous-estimées")
+        }
+    } else if cfg.do_summary || (!cfg.do_report && cfg.export_file.len() == 0u64 && cfg.prom_file.len() == 0u64) {
+        let sb = render_summary(res, cfg.top_n, now_ts)
+        let w = try { std.sys.Stdio.write_out(sb.view_of())? }
+        if w is .Err(e) { std.sys.Stdio.eprintln("Erreur : ${e.kind.message()}"); return EXIT_FATAL }
+    }
+    code
+}
+
+pub fn main() {
+    provide { std.sys.Host } {
+        provide { std.tasks.PoolTasks } {
+            provide { std.os.Libc } {
+                provide { std.os.FdAtSys } {
+                    provide { DeSys } {
+                        let code = run_cli()
+                        if code != 0i32 {
+                            DeSys.de_exit(code)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
