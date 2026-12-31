@@ -144,6 +144,13 @@ trap on_interrupt INT TERM
 #   vX.Y…), option Bash seule, --bash, ou téléchargement impossible.
 # ---------------------------------------------------------------------------
 try_go_binary() {
+  # Permet de pointer explicitement vers un binaire local (ex. prototype Rust).
+  if [[ -n "${DISK_EXPLORER_BIN:-}" && -x "${DISK_EXPLORER_BIN}" ]]; then
+    go_args_from_bash_args "$@" || return 0
+    (( GO_NO_COLOR )) && export NO_COLOR=1
+    exec "${DISK_EXPLORER_BIN}" "${GO_ARGS[@]}"
+  fi
+
   # Seuls les builds rattachés à une release publiée ont un binaire.
   [[ "$BINARY_TAG" =~ ^v[0-9] ]] || return 0
 
