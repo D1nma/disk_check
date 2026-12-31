@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -163,27 +163,92 @@ pub fn verify_checksum(path: &Path, name: &str, sums: &str) -> Result<(), String
     Ok(())
 }
 
-/// Release asset of the Rust build. `disk-explorer-<os>-<arch>` is the Go
-/// binary: using that name here would replace Rust with Go.
+/// Oldest glibc the published glibc binaries run on (Debian 11). Read by
+/// scripts/build-rust-release.sh, which fails if a binary needs more.
+pub const MIN_GLIBC: (u32, u32) = (2, 31);
+
+/// Release asset of the Rust build, static (musl): runs on any Linux.
+/// `disk-explorer-<os>-<arch>` is the Go binary: using that name here would
+/// replace Rust with Go.
 pub fn asset_name(goos: &str, goarch: &str) -> String {
     format!("disk-explorer-rust-{}-{}", goos, goarch)
+}
+
+/// glibc build of the same asset: faster, but needs `MIN_GLIBC`.
+pub fn glibc_asset_name(goos: &str, goarch: &str) -> String {
+    format!("{}-gnu", asset_name(goos, goarch))
+}
+
+/// Version announced by the contents of a glibc `libc.so.6`:
+/// "GNU C Library (Debian GLIBC 2.36-9) stable release version 2.36."
+pub fn parse_glibc_banner(libc: &[u8]) -> Option<(u32, u32)> {
+    const NAME: &[u8] = b"GNU C Library (";
+    const VERSION: &str = " release version ";
+    let mut starts = libc.windows(NAME.len()).enumerate().filter(|(_, w)| *w == NAME);
+    starts.find_map(|(i, _)| {
+        let line = &libc[i..libc.len().min(i + 256)];
+        let end = line.iter().position(|&b| b == b'\n' || b == 0).unwrap_or(line.len());
+        let line = std::str::from_utf8(&line[..end]).ok()?;
+        let version = &line[line.find(VERSION)? + VERSION.len()..];
+        let mut parts = version.split(|c: char| !c.is_ascii_digit());
+        Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+    })
+}
+
+/// glibc of the system under `root` ("/" except in tests), None when absent or
+/// unknown. Starts from the loader the glibc binary would use. That loader
+/// existing proves nothing (Alpine's gcompat installs one over musl), so the
+/// libc next to it must identify itself as glibc. Runs no external program.
+pub fn detect_glibc(root: &Path, goarch: &str) -> Option<(u32, u32)> {
+    let loader = match goarch {
+        "amd64" => "lib64/ld-linux-x86-64.so.2",
+        "arm64" => "lib/ld-linux-aarch64.so.1",
+        _ => return None,
+    };
+    let loader = fs::canonicalize(root.join(loader)).ok()?;
+    let libc = loader.parent()?.join("libc.so.6");
+    let meta = fs::metadata(&libc).ok()?;
+    if !meta.is_file() || meta.len() > 64 << 20 {
+        return None;
+    }
+    parse_glibc_banner(&fs::read(&libc).ok()?)
+}
+
+/// Assets this system can run, best first. musl always closes the list.
+pub fn asset_candidates(goos: &str, goarch: &str, glibc: Option<(u32, u32)>) -> Vec<String> {
+    let mut names = Vec::new();
+    if goos == "linux" && matches!(goarch, "amd64" | "arm64") && glibc >= Some(MIN_GLIBC) {
+        names.push(glibc_asset_name(goos, goarch));
+    }
+    names.push(asset_name(goos, goarch));
+    names
 }
 
 /// Run curl, killing it as soon as `cancel` is set. Only for small stdout
 /// (SHA256SUMS): the pipe is read once curl has exited.
 fn run_curl(args: &[&str], cancel: &AtomicBool) -> Result<Output, String> {
-    let mut child = Command::new("curl")
-        .args(args)
+    // No limit here: every call passes --max-time.
+    run_cancellable(Command::new("curl").args(args), Duration::MAX, cancel)
+}
+
+fn run_cancellable(cmd: &mut Command, limit: Duration, cancel: &AtomicBool) -> Result<Output, String> {
+    let start = Instant::now();
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("curl introuvable ou échec : {}", e))?;
+        .map_err(|e| format!("{} introuvable ou échec : {}", cmd.get_program().to_string_lossy(), e))?;
     loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
             return Err("téléchargement annulé".to_string());
+        }
+        if start.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("délai dépassé".to_string());
         }
         match child.try_wait() {
             Ok(Some(_)) => return child.wait_with_output().map_err(|e| e.to_string()),
@@ -197,20 +262,36 @@ fn run_curl(args: &[&str], cancel: &AtomicBool) -> Result<Output, String> {
     }
 }
 
-pub fn fetch_binary(base_url: &str, tag: &str, goos: &str, goarch: &str, dest: &Path) -> Result<(), String> {
-    fetch_binary_cancellable(base_url, tag, goos, goarch, dest, &AtomicBool::new(false))
+/// Last word on a glibc binary, once its checksum is verified: it must start
+/// here (loader, libgcc_s.so.1, symbols) and be the expected release.
+fn starts_here(path: &Path, tag: &str, cancel: &AtomicBool) -> bool {
+    run_cancellable(Command::new(path).arg("-version"), Duration::from_secs(5), cancel)
+        .is_ok_and(|o| o.status.success() && o.stdout == format!("disk-explorer {}\n", tag).as_bytes())
 }
 
-/// `dest` never survives an error or a cancellation.
-fn fetch_binary_cancellable(
+/// Static binary, for any host of this platform (SSH targets).
+pub fn fetch_binary(base_url: &str, tag: &str, goos: &str, goarch: &str, dest: &Path) -> Result<(), String> {
+    let assets = asset_candidates(goos, goarch, None);
+    fetch_assets(base_url, tag, &assets, dest, &AtomicBool::new(false))
+}
+
+/// Best binary for the machine we are running on.
+fn fetch_for_this_system(base_url: &str, tag: &str, dest: &Path, cancel: &AtomicBool) -> Result<(), String> {
+    let (goos, goarch) = current_platform();
+    let assets = asset_candidates(goos, goarch, detect_glibc(Path::new("/"), goarch));
+    fetch_assets(base_url, tag, &assets, dest, cancel)
+}
+
+/// Download to `dest` the first of `assets` that the release has and that runs
+/// here. `dest` never survives an error or a cancellation.
+pub fn fetch_assets(
     base_url: &str,
     tag: &str,
-    goos: &str,
-    goarch: &str,
+    assets: &[String],
     dest: &Path,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    let res = download_verified(base_url, tag, goos, goarch, dest, cancel);
+    let res = download_verified(base_url, tag, assets, dest, cancel);
     if res.is_err() {
         let _ = fs::remove_file(dest);
     }
@@ -220,18 +301,14 @@ fn fetch_binary_cancellable(
 fn download_verified(
     base_url: &str,
     tag: &str,
-    goos: &str,
-    goarch: &str,
+    assets: &[String],
     dest: &Path,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     if !is_valid_release_tag(tag) {
         return Err(format!("tag de release invalide : {:?}", tag));
     }
-    let asset = asset_name(goos, goarch);
     let sums_url = format!("{}/releases/download/{}/SHA256SUMS", base_url, tag);
-    let bin_url = format!("{}/releases/download/{}/{}", base_url, tag, asset);
-
     let sums_out = run_curl(&["-fsSL", "--max-time", "10", "-A", "disk-explorer", &sums_url], cancel)?;
     if !sums_out.status.success() {
         return Err(format!(
@@ -241,32 +318,43 @@ fn download_verified(
         ));
     }
     let sums = String::from_utf8_lossy(&sums_out.stdout);
-    if !sums.lines().any(|l| l.split_whitespace().nth(1) == Some(asset.as_str())) {
-        return Err(format!("la release {} ne contient pas {}", tag, asset));
-    }
-
     let dest_str = dest.to_str().ok_or("chemin destination invalide")?;
-    let bin_out = run_curl(
-        &["-fsSL", "--max-time", "120", "-A", "disk-explorer", "-o", dest_str, &bin_url],
-        cancel,
-    )?;
-    if !bin_out.status.success() {
-        return Err(format!(
-            "téléchargement échoué pour {} ({})",
-            bin_url,
-            String::from_utf8_lossy(&bin_out.stderr).trim()
-        ));
+
+    for asset in assets {
+        if !sums.lines().any(|l| l.split_whitespace().nth(1) == Some(asset.as_str())) {
+            continue;
+        }
+        let bin_url = format!("{}/releases/download/{}/{}", base_url, tag, asset);
+        let bin_out = run_curl(
+            &["-fsSL", "--max-time", "120", "-A", "disk-explorer", "-o", dest_str, &bin_url],
+            cancel,
+        )?;
+        if !bin_out.status.success() {
+            return Err(format!(
+                "téléchargement échoué pour {} ({})",
+                bin_url,
+                String::from_utf8_lossy(&bin_out.stderr).trim()
+            ));
+        }
+        // A bad checksum is an error, never a reason to try the next asset.
+        verify_checksum(dest, asset, &sums)?;
+        fs::set_permissions(dest, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        if !asset.ends_with("-gnu") || starts_here(dest, tag, cancel) {
+            return Ok(());
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err("téléchargement annulé".to_string());
+        }
+        fs::remove_file(dest).map_err(|e| e.to_string())?;
     }
-    verify_checksum(dest, &asset, &sums)?;
-    fs::set_permissions(dest, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())
+    Err(format!("la release {} ne contient aucun binaire utilisable ici ({})", tag, assets.join(", ")))
 }
 
 pub fn self_update(tag: &str) -> Result<(), String> {
     let exe: PathBuf = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().ok_or("dossier exécutable introuvable")?;
     let tmp = dir.join(format!("disk-explorer-{}.tmp", std::process::id()));
-    let (goos, goarch) = current_platform();
-    fetch_binary(&download_base(), tag, goos, goarch, &tmp)?;
+    fetch_for_this_system(&download_base(), tag, &tmp, &AtomicBool::new(false))?;
     if let Err(e) = fs::rename(&tmp, &exe) {
         let _ = fs::remove_file(&tmp);
         return Err(e.to_string());
@@ -343,8 +431,7 @@ pub fn prefetch(base_url: &str, tag: &str, dir: &Path, cancel: &AtomicBool) -> R
         std::process::id(),
         crate::timeutil::now_unix_nanos()
     ));
-    let (goos, goarch) = current_platform();
-    fetch_binary_cancellable(base_url, tag, goos, goarch, &tmp, cancel)?;
+    fetch_for_this_system(base_url, tag, &tmp, cancel)?;
     Ok(tmp)
 }
 

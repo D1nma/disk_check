@@ -236,6 +236,154 @@ fn updater_never_installs_the_go_asset() {
     let _ = fs::remove_dir_all(&root);
 }
 
+const DEBIAN_11: &[u8] = b"\x7fELF\0GNU C Library (Debian GLIBC 2.31-13+deb11u10) stable release version 2.31.\nCopyright";
+
+#[test]
+fn glibc_banner_parsing() {
+    use crate::updater::parse_glibc_banner;
+    assert_eq!(parse_glibc_banner(DEBIAN_11), Some((2, 31)));
+    // Arch / CachyOS, and a development snapshot.
+    assert_eq!(parse_glibc_banner(b"GNU C Library (GNU libc) stable release version 2.42.\n"), Some((2, 42)));
+    assert_eq!(parse_glibc_banner(b"GNU C Library (GNU libc) development release version 2.43.9000.\n"), Some((2, 43)));
+    for unknown in [
+        &b""[..],
+        b"musl libc (x86_64)\nVersion 1.2.5\n",
+        b"GNU C Library (",
+        b"GNU C Library (x) stable release version ",
+        b"GNU C Library (x) stable release version 2",
+        b"GNU C Library (x)\n stable release version 2.36.",
+        b"GNU C Library (\xff) stable release version 2.36.",
+        b"GNU C Library (x) stable release version 99999999999.1.",
+    ] {
+        assert_eq!(parse_glibc_banner(unknown), None, "{:?}", String::from_utf8_lossy(unknown));
+    }
+}
+
+/// Fake systems, with the file layout of the real ones.
+#[test]
+fn glibc_detection_by_system() {
+    use crate::updater::detect_glibc;
+    use std::os::unix::fs::symlink;
+    let root = temp_dir("libc");
+    let sys = |name: &str, dirs: &[&str]| {
+        let r = root.join(name);
+        dirs.iter().for_each(|d| fs::create_dir_all(r.join(d)).unwrap());
+        r
+    };
+
+    let deb = sys("debian", &["lib64", "lib/x86_64-linux-gnu", "lib/aarch64-linux-gnu"]);
+    for (link, dir, ld) in [
+        ("lib64/ld-linux-x86-64.so.2", "lib/x86_64-linux-gnu", "ld-2.31.so"),
+        ("lib/ld-linux-aarch64.so.1", "lib/aarch64-linux-gnu", "ld-2.31.so"),
+    ] {
+        fs::write(deb.join(dir).join(ld), b"ld").unwrap();
+        fs::write(deb.join(dir).join("libc-2.31.so"), DEBIAN_11).unwrap();
+        symlink("libc-2.31.so", deb.join(dir).join("libc.so.6")).unwrap();
+        symlink(deb.join(dir).join(ld), deb.join(link)).unwrap();
+    }
+    assert_eq!(detect_glibc(&deb, "amd64"), Some((2, 31)));
+    assert_eq!(detect_glibc(&deb, "arm64"), Some((2, 31)));
+    assert_eq!(detect_glibc(&deb, "riscv64"), None);
+
+    // CachyOS: everything in /usr/lib, /lib64 is a link.
+    let arch = sys("arch", &["usr/lib"]);
+    symlink("usr/lib", arch.join("lib64")).unwrap();
+    fs::write(arch.join("usr/lib/ld-linux-x86-64.so.2"), b"ld").unwrap();
+    fs::write(arch.join("usr/lib/libc.so.6"), b"GNU C Library (GNU libc) stable release version 2.42.\n").unwrap();
+    assert_eq!(detect_glibc(&arch, "amd64"), Some((2, 42)));
+
+    let alpine = sys("alpine", &["lib"]);
+    fs::write(alpine.join("lib/ld-musl-x86_64.so.1"), b"musl libc").unwrap();
+    assert_eq!(detect_glibc(&alpine, "amd64"), None);
+    // gcompat: glibc loader names, no glibc behind, with or without a libc.so.6.
+    symlink("lib", alpine.join("lib64")).unwrap();
+    fs::write(alpine.join("lib/ld-linux-x86-64.so.2"), b"gcompat").unwrap();
+    fs::write(alpine.join("lib/ld-linux-aarch64.so.1"), b"gcompat").unwrap();
+    assert_eq!(detect_glibc(&alpine, "amd64"), None);
+    symlink("ld-musl-x86_64.so.1", alpine.join("lib/libc.so.6")).unwrap();
+    assert_eq!(detect_glibc(&alpine, "amd64"), None);
+    assert_eq!(detect_glibc(&alpine, "arm64"), None);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn update_candidates_by_glibc() {
+    use crate::updater::{asset_candidates, MIN_GLIBC};
+    let musl = vec!["disk-explorer-rust-linux-amd64".to_string()];
+    let both = vec!["disk-explorer-rust-linux-amd64-gnu".to_string(), musl[0].clone()];
+    let (major, minor) = MIN_GLIBC;
+    assert_eq!(asset_candidates("linux", "amd64", Some(MIN_GLIBC)), both);
+    assert_eq!(asset_candidates("linux", "amd64", Some((major, minor + 9))), both);
+    assert_eq!(asset_candidates("linux", "amd64", Some((major + 1, 0))), both);
+    assert_eq!(asset_candidates("linux", "amd64", Some((major, minor - 1))), musl);
+    assert_eq!(asset_candidates("linux", "amd64", None), musl);
+    assert_eq!(asset_candidates("linux", "riscv64", Some(MIN_GLIBC)), ["disk-explorer-rust-linux-riscv64"]);
+    assert_eq!(asset_candidates("darwin", "arm64", Some(MIN_GLIBC)), ["disk-explorer-rust-darwin-arm64"]);
+}
+
+#[test]
+fn update_picks_glibc_and_falls_back_to_musl() {
+    use crate::updater::{asset_candidates, fetch_assets, MIN_GLIBC};
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::AtomicBool;
+    let root = temp_dir("variant");
+    let rel = root.join("releases/download/v9.9.9");
+    fs::create_dir_all(&rel).unwrap();
+    let base = format!("file://{}", root.display());
+    let dest = root.join("out.tmp");
+    let publish = |assets: &[(&str, &str)]| {
+        let mut sums = String::new();
+        for (suffix, body) in assets {
+            let name = format!("disk-explorer-rust-linux-amd64{}", suffix);
+            let hex: String = Sha256::digest(body.as_bytes()).iter().map(|b| format!("{:02x}", b)).collect();
+            sums += &format!("{}  {}\n", hex, name);
+            fs::write(rel.join(name), body).unwrap();
+        }
+        fs::write(rel.join("SHA256SUMS"), sums).unwrap();
+    };
+    let fetch = |glibc| {
+        let assets = asset_candidates("linux", "amd64", glibc);
+        fetch_assets(&base, "v9.9.9", &assets, &dest, &AtomicBool::new(false))
+            .map(|()| fs::read_to_string(&dest).unwrap())
+    };
+    let good = "#!/bin/sh\necho disk-explorer v9.9.9\n";
+
+    publish(&[("-gnu", good), ("", "musl")]);
+    assert_eq!(fetch(Some(MIN_GLIBC)).unwrap(), good);
+    assert_eq!(fetch(Some((2, 17))).unwrap(), "musl");
+    assert_eq!(fetch(None).unwrap(), "musl");
+
+    // Does not start (missing library, wrong loader), or is another release.
+    for bad in ["#!/bin/sh\nexit 127\n", "#!/no/such/loader\n", "#!/bin/sh\necho disk-explorer v1.0.0\n"] {
+        publish(&[("-gnu", bad), ("", "musl")]);
+        assert_eq!(fetch(Some(MIN_GLIBC)).unwrap(), "musl", "{}", bad);
+    }
+    // Release without a glibc build.
+    publish(&[("", "musl")]);
+    assert_eq!(fetch(Some(MIN_GLIBC)).unwrap(), "musl");
+
+    // A tampered glibc binary is an error: neither run nor replaced by musl.
+    publish(&[("-gnu", good), ("", "musl")]);
+    let ran = root.join("ran");
+    fs::write(rel.join("disk-explorer-rust-linux-amd64-gnu"), format!("#!/bin/sh\ntouch {}\n", ran.display())).unwrap();
+    assert!(fetch(Some(MIN_GLIBC)).unwrap_err().contains("SHA256"));
+    assert!(!ran.exists() && !dest.exists());
+
+    // Nothing usable: no file left behind.
+    publish(&[("-gnu", "#!/bin/sh\nexit 1\n")]);
+    assert!(fetch(Some(MIN_GLIBC)).is_err());
+    assert!(!dest.exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn released_glibc_build_never_sends_itself_over_ssh() {
+    use crate::remote::can_send_own_exe;
+    assert!(can_send_own_exe(false, "v1.2.3"));
+    assert!(!can_send_own_exe(true, "v1.2.3"));
+    assert!(can_send_own_exe(true, "dev"));
+}
+
 #[test]
 fn test_annotate_rules() {
     use crate::annotate::Annotator;

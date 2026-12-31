@@ -206,9 +206,32 @@ fn binary_for<F>(goos: &str, goarch: &str, o: &Options, status: &F) -> Result<Pa
 where
     F: Fn(&str),
 {
-    if (goos, goarch) == updater::current_platform() {
-        return std::env::current_exe().map_err(|e| e.to_string());
+    let own_exe = || std::env::current_exe().map_err(|e| e.to_string());
+    let same_platform = (goos, goarch) == updater::current_platform();
+    if same_platform && can_send_own_exe(cfg!(target_env = "gnu"), &o.version) {
+        return own_exe();
     }
+    match static_binary(goos, goarch, o, status) {
+        Err(e) if same_platform => {
+            status(&format!("{} ; envoi du binaire local, qui exige glibc sur l'hôte", e));
+            own_exe()
+        }
+        res => res,
+    }
+}
+
+/// The host may be Alpine or have an older glibc: a released glibc build sends
+/// the static binary instead of itself. A development build has no release to
+/// download it from.
+pub(crate) fn can_send_own_exe(glibc_build: bool, version: &str) -> bool {
+    !glibc_build || !updater::is_valid_release_tag(version)
+}
+
+/// Static binary of this release, from the cache or downloaded.
+fn static_binary<F>(goos: &str, goarch: &str, o: &Options, status: &F) -> Result<PathBuf, String>
+where
+    F: Fn(&str),
+{
     if !o.version.starts_with('v') {
         return Err(format!(
             "l'hôte est en {}/{} : une version de développement ne peut pas télécharger ce binaire ; compilez-le (GOOS={} GOARCH={} CGO_ENABLED=0 go build ./cmd/disk-explorer) et passez-le avec --ssh-binary",
