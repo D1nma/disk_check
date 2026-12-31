@@ -2,7 +2,9 @@ mod annotate;
 mod display;
 mod export_ncdu;
 mod export_prom;
+mod fleet;
 mod reconcile;
+mod remote;
 mod scanner;
 mod snapshot;
 mod textsafe;
@@ -28,37 +30,41 @@ use timeutil::{fmt_datetime_file, now_unix};
 
 const VERSION: &str = "dev";
 
-const EXIT_OK: u8 = 0;
-const EXIT_FATAL: u8 = 1;
-const EXIT_PARTIAL: u8 = 2;
-const EXIT_USAGE: u8 = 64;
+pub(crate) const EXIT_OK: u8 = 0;
+pub(crate) const EXIT_FATAL: u8 = 1;
+pub(crate) const EXIT_PARTIAL: u8 = 2;
+pub(crate) const EXIT_USAGE: u8 = 64;
 
 #[derive(Default, Debug)]
-struct Config {
+pub(crate) struct Config {
     mode: String,
     excludes: Vec<Vec<u8>>,
     do_summary: bool,
-    do_report: bool,
+    pub(crate) do_report: bool,
     do_tree: bool,
-    do_json: bool,
+    pub(crate) do_json: bool,
     do_why: bool,
     do_update: bool,
     show_version: bool,
     tree_depth: usize,
-    top_n: usize,
+    pub(crate) top_n: usize,
     report_dir: String,
     scan_workers: usize,
     no_snapshot: bool,
     read_only: bool,
     path: Vec<u8>,
     path_given: bool,
-    export_file: String,
+    pub(crate) export_file: String,
     import_file: String,
-    prom_file: String,
+    pub(crate) prom_file: String,
     prom_depth: usize,
-    targets: Vec<String>,
-    hosts_file: String,
-    ssh_jobs: usize,
+    pub(crate) targets: Vec<String>,
+    pub(crate) hosts_file: String,
+    pub(crate) ssh_opts: Vec<String>,
+    pub(crate) ssh_sudo: bool,
+    pub(crate) ssh_binary: String,
+    pub(crate) ssh_jobs: usize,
+    pub(crate) ssh_timeout: std::time::Duration,
 }
 
 fn print_usage() {
@@ -99,6 +105,7 @@ fn parse_args(args: &[std::ffi::OsString]) -> ParseOutcome {
         prom_depth: DEFAULT_PROM_MAX_DEPTH,
         path: b".".to_vec(),
         ssh_jobs: 4,
+        ssh_timeout: std::time::Duration::from_secs(10),
         ..Config::default()
     };
 
@@ -201,7 +208,7 @@ fn parse_args(args: &[std::ffi::OsString]) -> ParseOutcome {
                 Err(e) => return ParseOutcome::Err(e),
             },
             "ssh-sudo" => match parse_bool(eq_val) {
-                Ok(_) => {}
+                Ok(b) => cfg.ssh_sudo = b,
                 Err(e) => return ParseOutcome::Err(e),
             },
             "mode" => match next_val(&mut i, eq_val) {
@@ -249,8 +256,27 @@ fn parse_args(args: &[std::ffi::OsString]) -> ParseOutcome {
                 }
                 Err(e) => return ParseOutcome::Err(e),
             },
-            "ssh-opt" | "ssh-binary" | "ssh-timeout" => match next_val(&mut i, eq_val) {
-                Ok(_) => {}
+            "ssh-opt" => match next_val(&mut i, eq_val) {
+                Ok(v) => {
+                    let s = String::from_utf8_lossy(&v);
+                    for tok in s.split_whitespace() {
+                        cfg.ssh_opts.push(tok.to_string());
+                    }
+                }
+                Err(e) => return ParseOutcome::Err(e),
+            },
+            "ssh-binary" => match next_val(&mut i, eq_val) {
+                Ok(v) => cfg.ssh_binary = String::from_utf8_lossy(&v).into_owned(),
+                Err(e) => return ParseOutcome::Err(e),
+            },
+            "ssh-timeout" => match next_val(&mut i, eq_val) {
+                Ok(v) => {
+                    let s = String::from_utf8_lossy(&v);
+                    match remote::parse_duration(&s) {
+                        Ok(d) => cfg.ssh_timeout = d,
+                        Err(e) => return ParseOutcome::Err(e),
+                    }
+                }
                 Err(e) => return ParseOutcome::Err(e),
             },
             "tree-depth" => match next_val(&mut i, eq_val) {
@@ -395,11 +421,11 @@ fn snapshot_id(root: &[u8], excludes: &[Vec<u8>]) -> String {
     format!("{}|exclude:{}", root_s, ex.join(":"))
 }
 
-struct History {
-    store: Option<Store>,
-    id: String,
-    mode: String,
-    prev: Option<Snapshot>,
+pub(crate) struct History {
+    pub(crate) store: Option<Store>,
+    pub(crate) id: String,
+    pub(crate) mode: String,
+    pub(crate) prev: Option<Snapshot>,
 }
 
 fn load_history(cfg: &Config, root: &[u8]) -> History {
@@ -420,12 +446,14 @@ fn load_history(cfg: &Config, root: &[u8]) -> History {
     h
 }
 
-struct Source {
-    res: ScanResult,
-    disk: DiskInfo,
-    hist: History,
-    host: String,
-    imported: bool,
+pub(crate) struct Source {
+    pub(crate) res: ScanResult,
+    pub(crate) disk: DiskInfo,
+    pub(crate) hist: History,
+    pub(crate) host: String,
+    pub(crate) imported: bool,
+    pub(crate) platform: String,
+    pub(crate) elapsed: std::time::Duration,
 }
 
 fn write_atomic_mode<F>(path: &Path, exclusive: bool, f: F) -> io::Result<()>
@@ -495,7 +523,7 @@ fn report_safe_name(src: &Source) -> String {
     }
 }
 
-fn write_report(cfg: &Config, src: &Source) -> io::Result<PathBuf> {
+pub(crate) fn write_report(cfg: &Config, src: &Source) -> io::Result<PathBuf> {
     let dir = Path::new(&cfg.report_dir);
     fs::create_dir_all(dir)?;
     let safe = report_safe_name(src);
@@ -638,6 +666,8 @@ fn import_source(cfg: &Config) -> Result<Source, String> {
         hist,
         host: meta.host,
         imported: true,
+        platform: String::new(),
+        elapsed: std::time::Duration::ZERO,
     })
 }
 
@@ -659,12 +689,101 @@ fn local_source(cfg: &Config, opts: &ScanOptions) -> Result<Source, String> {
     }
     let disk = get_disk_info(&cfg.path);
     let host = get_hostname();
+    let elapsed = res.elapsed;
     Ok(Source {
         res,
         disk,
         hist,
         host,
         imported: false,
+        platform: String::new(),
+        elapsed,
+    })
+}
+
+
+pub(crate) fn target_for(cfg: &Config, s: &str) -> Result<remote::Target, String> {
+    if !s.contains(':') && cfg.path_given {
+        let p = String::from_utf8_lossy(&cfg.path);
+        remote::parse_target(&format!("{}:{}", s, p))
+    } else {
+        remote::parse_target(s)
+    }
+}
+
+pub(crate) fn remote_source<F>(
+    cfg: &Config,
+    t: &remote::Target,
+    status: F,
+) -> Result<Source, String>
+where
+    F: Fn(&str),
+{
+    let label = t.display();
+    let hist = load_history(cfg, label.as_bytes());
+    let opts = remote::Options {
+        ssh_opts: cfg.ssh_opts.clone(),
+        sudo: cfg.ssh_sudo,
+        mode: cfg.mode.clone(),
+        excludes: cfg
+            .excludes
+            .iter()
+            .map(|e| String::from_utf8_lossy(e).into_owned())
+            .collect(),
+        timeout: cfg.ssh_timeout,
+        version: VERSION.to_string(),
+        binary: cfg.ssh_binary.clone(),
+        cache_dir: String::new(),
+    };
+    let r = remote::scan(t, &opts, status)?;
+
+    let root_node = r.tree.node(r.tree.root);
+    let since = if r.meta.timestamp > 0 {
+        r.meta.timestamp - RECENT_WINDOW_SECS
+    } else {
+        now_unix() - RECENT_WINDOW_SECS
+    };
+    let a = scanner::analyze(&r.tree, since, 32);
+    let files = root_node.file_count as usize;
+    let dirs = root_node.dir_count as usize;
+    let size = root_node.size;
+    let res = ScanResult {
+        tree: r.tree,
+        files,
+        dirs,
+        size,
+        top_files: a.top_files,
+        errors: a.errors,
+        error_count: a.error_count,
+        dev_bytes: HashMap::new(),
+        pinned: HashMap::new(),
+        recent: a.recent,
+        recent_since: since,
+        elapsed: r.elapsed,
+    };
+    if let Some(ref st) = hist.store {
+        let snap = Snapshot::from_tree(
+            &res.tree,
+            &hist.id,
+            &hist.mode,
+            (res.files + res.dirs) as i64,
+            snapshot::now_sec(),
+        );
+        let _ = st.save(&snap);
+    }
+    let disk = DiskInfo {
+        total: r.meta.fs_total,
+        used: r.meta.fs_used,
+        avail: r.meta.fs_avail,
+    };
+    Ok(Source {
+        res,
+        disk,
+        hist,
+        host: t.host.clone(),
+        imported: true,
+        platform: r.platform,
+        elapsed: r.elapsed,
     })
 }
 
@@ -826,13 +945,11 @@ fn main() -> ExitCode {
             }
         }
     }
-    if !cfg.targets.is_empty() {
-        eprintln!("Erreur : --ssh n'est pas encore porté dans le prototype Rust (priorité analyse locale)");
-        return ExitCode::from(EXIT_FATAL);
-    }
-
-    for ex in &mut cfg.excludes {
-        *ex = scanner::abs_path_bytes(ex);
+    let remote_mode = !cfg.targets.is_empty();
+    if !remote_mode {
+        for ex in &mut cfg.excludes {
+            *ex = scanner::abs_path_bytes(ex);
+        }
     }
 
     let opts = ScanOptions {
@@ -842,14 +959,33 @@ fn main() -> ExitCode {
     };
 
     if cfg.do_why {
-        if !cfg.import_file.is_empty() {
+        if remote_mode || !cfg.import_file.is_empty() {
             eprintln!("Erreur : --why analyse la machine locale (pas --ssh ni --import)");
             return ExitCode::from(EXIT_USAGE);
         }
         return ExitCode::from(run_why(&cfg, &opts));
     }
 
-    let src = if !cfg.import_file.is_empty() {
+    if cfg.targets.len() > 1 {
+        return ExitCode::from(fleet::run_fleet(&cfg));
+    }
+
+    let src = if remote_mode {
+        let target = match target_for(&cfg, &cfg.targets[0]) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("Erreur : {}", e);
+                return ExitCode::from(EXIT_USAGE);
+            }
+        };
+        match remote_source(&cfg, &target, |s| eprintln!("{}", s)) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Erreur : {}", e);
+                return ExitCode::from(EXIT_FATAL);
+            }
+        }
+    } else if !cfg.import_file.is_empty() {
         match import_source(&cfg) {
             Ok(s) => s,
             Err(e) => {

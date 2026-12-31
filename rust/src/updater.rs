@@ -7,7 +7,7 @@ use std::process::Command;
 
 use sha2::{Digest, Sha256};
 
-const REPO_URL: &str = "https://github.com/D1nma/disk_check";
+pub const REPO_URL: &str = "https://github.com/D1nma/disk_check";
 const API_URL: &str = "https://api.github.com/repos/D1nma/disk_check/releases/latest";
 
 /// Matches ^v[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.]+)?$
@@ -243,4 +243,20 @@ pub fn self_update(tag: &str) -> Result<(), String> {
     }
     eprintln!("Mise à jour installée : relancez disk-explorer pour utiliser {}", tag);
     Ok(())
+}
+
+pub fn current_platform() -> (&'static str, &'static str) {
+    let goos = match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    };
+    let goarch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        "x86" => "386",
+        "powerpc64" => "ppc64le",
+        "loongarch64" => "loong64",
+        other => other,
+    };
+    (goos, goarch)
 }

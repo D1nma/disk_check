@@ -223,3 +223,39 @@ fn test_annotate_rules() {
     let a4 = ann.lookup("/home/alice/.cache/pip", true).unwrap();
     assert_eq!(a4.label, "cache pip");
 }
+
+#[test]
+fn remote_parse_target_and_uname() {
+    let t = crate::remote::parse_target("srv1:/var/log/").unwrap();
+    assert_eq!(t.host, "srv1");
+    assert_eq!(t.path, "/var/log");
+    let t2 = crate::remote::parse_target("admin@prod-01").unwrap();
+    assert_eq!(t2.host, "admin@prod-01");
+    assert_eq!(t2.path, "/");
+    assert!(crate::remote::parse_target("-bad:/tmp").is_err());
+    assert!(crate::remote::parse_target("srv1:relative").is_err());
+    assert!(crate::remote::parse_target("srv1:/tmp/a'b").is_err());
+
+    assert_eq!(
+        crate::remote::platform_from_uname("Linux x86_64").unwrap(),
+        ("linux".to_string(), "amd64".to_string())
+    );
+    assert_eq!(
+        crate::remote::platform_from_uname("Linux aarch64").unwrap(),
+        ("linux".to_string(), "arm64".to_string())
+    );
+    assert_eq!(
+        crate::remote::platform_from_uname("Darwin arm64").unwrap(),
+        ("darwin".to_string(), "arm64".to_string())
+    );
+    assert!(crate::remote::platform_from_uname("FreeBSD amd64").is_err());
+
+    assert_eq!(
+        crate::remote::parse_duration("10s").unwrap(),
+        std::time::Duration::from_secs(10)
+    );
+    assert_eq!(
+        crate::remote::parse_duration("1m30s").unwrap(),
+        std::time::Duration::from_secs(90)
+    );
+}
