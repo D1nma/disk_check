@@ -53,6 +53,40 @@ jobs:
           cargo test --manifest-path rust/Cargo.toml --locked
           cargo test --manifest-path rust/Cargo.toml --locked --features test-update-url
 
+  rust-release:
+    # Release binaries of both libcs, then a real update on each kind of
+    # system: which variant gets installed, and does it run there?
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Build and check the libc of both variants
+        env:
+          ARCH: ${{ matrix.arch }}
+          DISK_EXPLORER_VERSION: v0.0.0-ci
+        run: |
+          rustup target add "$ARCH-unknown-linux-musl"
+          bash scripts/build-rust-release.sh "$ARCH-unknown-linux-gnu"
+          bash scripts/build-rust-release.sh "$ARCH-unknown-linux-musl"
+
+      - name: Update on glibc, old glibc, Alpine and Alpine + gcompat
+        run: |
+          dir="$PWD/rust/target/update-test"
+          bash scripts/test-rust-update.sh prepare "$dir"
+          on() { docker run --rm -v "$dir:/u:ro" "$1" sh -c "$3 sh /u/check.sh check /u $2"; }
+          on debian:11 gnu
+          on debian:12 gnu
+          on ubuntu:18.04 musl
+          on alpine:3.20 musl
+          on alpine:3.20 musl "apk add -q gcompat libgcc &&"
+
   macos:
     # walk_unix.go, mtime_darwin.go and the darwin statfs paths only run here.
     runs-on: macos-latest
@@ -97,7 +131,7 @@ jobs:
           fi
 
       - name: shellcheck (errors)
-        run: shellcheck -s bash -S error src/*.sh disk-explorer.sh build.sh install.sh
+        run: shellcheck -s bash -S error src/*.sh disk-explorer.sh build.sh install.sh scripts/*.sh
 
       - name: Custom test suite
         run: bash tests/run_tests.sh

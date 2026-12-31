@@ -97,12 +97,21 @@ jobs:
     if: vars.PUBLISH_RUST == 'true'
     strategy:
       matrix:
+        # The musl names carry no suffix: already installed updaters use them.
         include:
+          - target: x86_64-unknown-linux-gnu
+            asset: disk-explorer-rust-linux-amd64-gnu
+            runner: ubuntu-latest
           - target: x86_64-unknown-linux-musl
-            goarch: amd64
+            asset: disk-explorer-rust-linux-amd64
+            runner: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            asset: disk-explorer-rust-linux-arm64-gnu
+            runner: ubuntu-24.04-arm
           - target: aarch64-unknown-linux-musl
-            goarch: arm64
-    runs-on: ubuntu-latest
+            asset: disk-explorer-rust-linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -112,28 +121,26 @@ jobs:
       - name: Build binary
         env:
           TARGET: ${{ matrix.target }}
-          ASSET: disk-explorer-rust-linux-${{ matrix.goarch }}
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+          ASSET: ${{ matrix.asset }}
         run: |
           # Same grammar as updater::is_valid_release_tag: any other tag would
           # build a binary that never updates.
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.]+)?$ ]] || exit 1
           export DISK_EXPLORER_VERSION="$GITHUB_REF_NAME"
           rustup target add "$TARGET"
-          cargo build --manifest-path rust/Cargo.toml --locked --release --target "$TARGET"
-          cp "rust/target/$TARGET/release/disk-explorer" "$ASSET"
-          if [ "$TARGET" = x86_64-unknown-linux-musl ]; then
-            test "$("./$ASSET" -version)" = "disk-explorer $GITHUB_REF_NAME"
-          fi
+          # Fails if a musl binary is not static or a glibc one needs more than
+          # updater::MIN_GLIBC.
+          bash scripts/build-rust-release.sh "$TARGET" "$ASSET"
+          test "$("./$ASSET" -version)" = "disk-explorer $GITHUB_REF_NAME"
           sha256sum "$ASSET" > "$ASSET.sha256"
 
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: disk-explorer-rust-linux-${{ matrix.goarch }}
+          name: ${{ matrix.asset }}
           path: |
-            disk-explorer-rust-linux-${{ matrix.goarch }}
-            disk-explorer-rust-linux-${{ matrix.goarch }}.sha256
+            ${{ matrix.asset }}
+            ${{ matrix.asset }}.sha256
 
   release:
     permissions:
