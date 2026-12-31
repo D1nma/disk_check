@@ -9,6 +9,7 @@ mod scanner;
 mod snapshot;
 mod textsafe;
 mod timeutil;
+mod tui;
 mod updater;
 #[cfg(test)]
 mod tests;
@@ -28,14 +29,14 @@ use scanner::{NodeId, ScanOptions, ScanResult, RECENT_WINDOW_SECS};
 use snapshot::{Snapshot, Store};
 use timeutil::{fmt_datetime_file, now_unix};
 
-const VERSION: &str = "dev";
+pub(crate) const VERSION: &str = "dev";
 
 pub(crate) const EXIT_OK: u8 = 0;
 pub(crate) const EXIT_FATAL: u8 = 1;
 pub(crate) const EXIT_PARTIAL: u8 = 2;
 pub(crate) const EXIT_USAGE: u8 = 64;
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub(crate) struct Config {
     mode: String,
     excludes: Vec<Vec<u8>>,
@@ -381,7 +382,7 @@ fn parse_args(args: &[std::ffi::OsString]) -> ParseOutcome {
     ParseOutcome::Ok(cfg)
 }
 
-fn get_disk_info(path: &[u8]) -> DiskInfo {
+pub(crate) fn get_disk_info(path: &[u8]) -> DiskInfo {
     let cpath = match std::ffi::CString::new(path) {
         Ok(c) => c,
         Err(_) => return DiskInfo::default(),
@@ -398,7 +399,7 @@ fn get_disk_info(path: &[u8]) -> DiskInfo {
     }
 }
 
-fn get_hostname() -> String {
+pub(crate) fn get_hostname() -> String {
     let mut buf = [0u8; 256];
     let rc = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
     if rc != 0 {
@@ -428,7 +429,7 @@ pub(crate) struct History {
     pub(crate) prev: Option<Snapshot>,
 }
 
-fn load_history(cfg: &Config, root: &[u8]) -> History {
+pub(crate) fn load_history(cfg: &Config, root: &[u8]) -> History {
     let id = snapshot_id(root, &cfg.excludes);
     let mut h = History {
         store: None,
@@ -970,6 +971,14 @@ fn main() -> ExitCode {
         return ExitCode::from(fleet::run_fleet(&cfg));
     }
 
+    let wants_output = cfg.do_summary
+        || cfg.do_json
+        || cfg.do_tree
+        || cfg.do_report
+        || !cfg.export_file.is_empty()
+        || !cfg.prom_file.is_empty();
+    let interactive = !wants_output && tui::term::is_terminal_stdout();
+
     let src = if remote_mode {
         let target = match target_for(&cfg, &cfg.targets[0]) {
             Ok(t) => t,
@@ -978,6 +987,9 @@ fn main() -> ExitCode {
                 return ExitCode::from(EXIT_USAGE);
             }
         };
+        if interactive {
+            return ExitCode::from(tui::run_remote(&cfg, target));
+        }
         match remote_source(&cfg, &target, |s| eprintln!("{}", s)) {
             Ok(s) => s,
             Err(e) => {
@@ -986,13 +998,19 @@ fn main() -> ExitCode {
             }
         }
     } else if !cfg.import_file.is_empty() {
-        match import_source(&cfg) {
+        let s = match import_source(&cfg) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("Erreur : {}", e);
                 return ExitCode::from(EXIT_FATAL);
             }
+        };
+        if interactive {
+            return ExitCode::from(tui::run_from_source(&cfg, s));
         }
+        s
+    } else if interactive {
+        return ExitCode::from(tui::run_local(&cfg, opts));
     } else {
         match local_source(&cfg, &opts) {
             Ok(s) => s,

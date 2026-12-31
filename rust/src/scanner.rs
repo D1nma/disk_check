@@ -238,6 +238,163 @@ impl Tree {
         (sz - p).max(0)
     }
 
+
+    /// Unlink `id` from its parent and subtract its size/file/dir counts up to the root.
+    pub fn remove_node(&mut self, id: NodeId) {
+        if id.is_none() || id == self.root {
+            return;
+        }
+        let n = *self.node(id);
+        let parent = n.parent;
+        if parent.is_none() {
+            return;
+        }
+        // Unlink from parent's singly-linked child list
+        let mut cur = self.node(parent).first_child;
+        let mut prev = NodeId::NONE;
+        while !cur.is_none() {
+            let next = self.node(cur).next_sibling;
+            if cur == id {
+                if prev.is_none() {
+                    self.node_mut(parent).first_child = next;
+                } else {
+                    self.node_mut(prev).next_sibling = next;
+                }
+                break;
+            }
+            prev = cur;
+            cur = next;
+        }
+        self.node_mut(id).parent = NodeId::NONE;
+        self.node_mut(id).next_sibling = NodeId::NONE;
+
+        let d_size = n.size;
+        let d_files = n.file_count + if n.is_dir() { 0 } else { 1 };
+        let d_dirs = n.dir_count + if n.is_dir() { 1 } else { 0 };
+        let mut anc = parent;
+        while !anc.is_none() {
+            let a = self.node_mut(anc);
+            a.size = (a.size - d_size).max(0);
+            a.file_count = (a.file_count - d_files).max(0);
+            a.dir_count = (a.dir_count - d_dirs).max(0);
+            anc = a.parent;
+        }
+    }
+
+    /// Replace `target`'s children and stats with those of `fresh.root`,
+    /// grafting `fresh`'s arenas into `self` and propagating deltas up to root.
+    pub fn graft_subtree(&mut self, target: NodeId, fresh: Tree) {
+        let old = *self.node(target);
+        let fr = *fresh.node(fresh.root);
+
+        // Merge all arenas of `fresh` into one new arena in `self` (keeps arena_id < 127).
+        let new_arena_id = self.arenas.len();
+        let mut merged = WorkerArena::new();
+        let mut remap: HashMap<NodeId, NodeId> = HashMap::new();
+
+        // BFS from fresh.root's children
+        let mut queue: Vec<(NodeId, NodeId)> = Vec::new();
+        let mut c = fresh.node(fresh.root).first_child;
+        let mut top_children: Vec<NodeId> = Vec::new();
+        while !c.is_none() {
+            top_children.push(c);
+            c = fresh.node(c).next_sibling;
+        }
+        for &old_cid in &top_children {
+            let cn = *fresh.node(old_cid);
+            let new_cid = merged.alloc_node(
+                new_arena_id,
+                fresh.name_bytes(old_cid),
+                target,
+                cn.is_dir(),
+                cn.mod_time,
+            );
+            {
+                let dst = &mut merged.nodes[new_cid.idx()];
+                dst.size = cn.size;
+                dst.own_size = cn.own_size;
+                dst.file_count = cn.file_count;
+                dst.dir_count = cn.dir_count;
+                dst.flags = cn.flags;
+            }
+            remap.insert(old_cid, new_cid);
+            queue.push((old_cid, new_cid));
+        }
+
+        let mut head = 0;
+        while head < queue.len() {
+            let (old_id, new_id) = queue[head];
+            head += 1;
+            let mut ch = fresh.node(old_id).first_child;
+            let mut first_new = NodeId::NONE;
+            let mut prev_new = NodeId::NONE;
+            while !ch.is_none() {
+                let cn = *fresh.node(ch);
+                let new_ch = merged.alloc_node(
+                    new_arena_id,
+                    fresh.name_bytes(ch),
+                    new_id,
+                    cn.is_dir(),
+                    cn.mod_time,
+                );
+                {
+                    let dst = &mut merged.nodes[new_ch.idx()];
+                    dst.size = cn.size;
+                    dst.own_size = cn.own_size;
+                    dst.file_count = cn.file_count;
+                    dst.dir_count = cn.dir_count;
+                    dst.flags = cn.flags;
+                }
+                if first_new.is_none() {
+                    first_new = new_ch;
+                } else {
+                    merged.nodes[prev_new.idx()].next_sibling = new_ch;
+                }
+                prev_new = new_ch;
+                remap.insert(ch, new_ch);
+                queue.push((ch, new_ch));
+                ch = cn.next_sibling;
+            }
+            merged.nodes[new_id.idx()].first_child = first_new;
+        }
+
+        // Link top_children in order
+        let mut first_top = NodeId::NONE;
+        let mut prev_top = NodeId::NONE;
+        for &old_cid in &top_children {
+            let new_cid = remap[&old_cid];
+            if first_top.is_none() {
+                first_top = new_cid;
+            } else {
+                merged.nodes[prev_top.idx()].next_sibling = new_cid;
+            }
+            prev_top = new_cid;
+        }
+
+        self.arenas.push(merged);
+        {
+            let t = self.node_mut(target);
+            t.first_child = first_top;
+            t.size = fr.size;
+            t.own_size = fr.own_size;
+            t.file_count = fr.file_count;
+            t.dir_count = fr.dir_count;
+            t.flags = fr.flags;
+        }
+
+        let d_size = fr.size - old.size;
+        let d_files = fr.file_count - old.file_count;
+        let d_dirs = fr.dir_count - old.dir_count;
+        let mut anc = old.parent;
+        while !anc.is_none() {
+            let a = self.node_mut(anc);
+            a.size = (a.size + d_size).max(0);
+            a.file_count = (a.file_count + d_files).max(0);
+            a.dir_count = (a.dir_count + d_dirs).max(0);
+            anc = a.parent;
+        }
+    }
+
     pub fn top_files(&self, root: NodeId, limit: usize) -> Vec<NodeId> {
         if limit == 0 || root.is_none() {
             return Vec::new();

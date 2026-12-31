@@ -97,3 +97,9 @@ pub fn fmt_rfc3339(unix_sec: i64) -> String {
         )
     }
 }
+
+/// Formats as "DD/MM HH:MM" (matching Go's "02/01 15:04").
+pub fn fmt_datetime_short_dm(unix_sec: i64) -> String {
+    let tm = local_tm(unix_sec);
+    format!("{:02}/{:02} {:02}:{:02}", tm.mday, tm.mon, tm.hour, tm.min)
+}
