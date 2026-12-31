@@ -1,0 +1,504 @@
+namespace disk_explorer
+
+fn incomplete_mark(flags: u8) -> str {
+    if (flags & FLAG_UNREADABLE) != 0u8 { return "  ⚠ illisible" }
+    if (flags & FLAG_PARTIAL) != 0u8 { return "  ⚠ incomplet" }
+    ""
+}
+
+pub fn render_summary(res: ScanResult, top_n: i64, now_ts: std.time.Timestamp) -> std.bytes.Bytes needs { std.sys.Clock, DeSys } {
+    let out = std.bytes.Bytes.with_capacity(8192u64)
+    let dt_res = try { std.time.local(now_ts)? }
+    let dt = match dt_res { .Ok(d) => d, .Err(_) => std.time.utc(now_ts) }
+    out.push_str("RAPPORT DISQUE - ")
+    out.push_str(std.time.format_date(dt.date))
+    out.push_byte(32u8)
+    out.push_str(std.time.format_time(dt.time))
+    out.push_byte(10u8)
+
+    let ru = res.root_idx.to_u64()
+    let root_path = node_path_bytes(res.nodes, res.root_idx)
+    out.push_str("Dossier : ")
+    append_textsafe(mut out, root_path.view_of())
+    out.push_byte(10u8)
+
+    out.push_str("Taille  : ")
+    append_size(mut out, res.nodes[ru].size)
+    out.push_str("  (")
+    out.push_i64(res.nodes[ru].file_count.to_i64())
+    out.push_str(" fichiers, ")
+    out.push_i64(res.nodes[ru].dir_count.to_i64())
+    out.push_str(" dossiers)\n")
+
+    if res.disk.total > 0i64 {
+        let pct = (res.disk.used * 100i64) / res.disk.total
+        out.push_str("Disque  : ")
+        append_size(mut out, res.disk.used)
+        out.push_str(" utilisé / ")
+        append_size(mut out, res.disk.total)
+        out.push_str(" total (")
+        out.push_i64(pct)
+        out.push_str("%)\n")
+        out.push_str("Libre   : ")
+        append_size(mut out, res.disk.avail)
+        out.push_byte(10u8)
+        let part = (res.nodes[ru].size * 100i64) / res.disk.total
+        out.push_str("Part de ce dossier dans le disque : ")
+        out.push_i64(part)
+        out.push_str("%\n")
+    }
+
+    if res.recent_root > 0i64 {
+        out.push_str("Modifié depuis 24 h : ")
+        append_size(mut out, res.recent_root)
+        out.push_byte(10u8)
+    }
+
+    if res.error_count > 0i64 {
+        out.push_str("\n⚠ SCAN INCOMPLET : ")
+        out.push_i64(res.error_count)
+        out.push_str(" dossier(s) illisible(s) — les tailles sont sous-estimées (relancer avec sudo ?)\n")
+        let ei = 0u64
+        while ei < res.errors.len() {
+            if ei >= MAX_LISTED_ERRORS {
+                out.push_str("  … et ")
+                out.push_i64(res.error_count - MAX_LISTED_ERRORS.to_i64())
+                out.push_str(" autre(s)\n")
+                break
+            }
+            out.push_str("  ")
+            append_textsafe(mut out, res.errors[ei].path.view_of())
+            out.push_str(" : ")
+            out.push_str(res.errors[ei].err)
+            out.push_byte(10u8)
+            ei = ei + 1u64
+        }
+    }
+    out.push_byte(10u8)
+
+    // Top subdirs
+    let dirs = Vec.new<i32>()
+    for c in res.nodes[ru].children {
+        if res.nodes[c.to_u64()].is_dir {
+            dirs.push(c)
+        }
+    }
+    dirs.sort_by { (a: i32, b: i32) -> std.Ordering =>
+        let sa = res.nodes[a.to_u64()].size
+        let sb = res.nodes[b.to_u64()].size
+        if sa > sb { std.Ordering.Less }
+        else if sa < sb { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    out.push_str("TOP SOUS-DOSSIERS :\n")
+    if dirs.len() == 0u64 {
+        out.push_str("  (aucun)\n")
+    } else {
+        let di = 0u64
+        let lim = top_n.to_u64()
+        while di < dirs.len() && di < lim {
+            let u = dirs[di].to_u64()
+            out.push_str("  ")
+            append_size_padded(mut out, res.nodes[u].size, 10u64)
+            out.push_str("  ")
+            append_textsafe(mut out, res.nodes[u].name.view_of())
+            out.push_byte(47u8)
+            out.push_str(incomplete_mark(res.nodes[u].flags))
+            out.push_byte(10u8)
+            di = di + 1u64
+        }
+    }
+    out.push_byte(10u8)
+
+    out.push_str("TOP FICHIERS :\n")
+    if res.top_files.len() == 0u64 {
+        out.push_str("  (aucun)\n")
+    } else {
+        let fi = 0u64
+        let lim = top_n.to_u64()
+        while fi < res.top_files.len() && fi < lim {
+            let fidx = res.top_files[fi]
+            let fu = fidx.to_u64()
+            let rp = rel_path_bytes(res.nodes, res.root_idx, fidx)
+            out.push_str("  ")
+            append_size_padded(mut out, res.nodes[fu].size, 10u64)
+            out.push_str("  ")
+            append_textsafe(mut out, rp.view_of())
+            if (res.nodes[fu].flags & FLAG_HARDLINK) != 0u8 {
+                out.push_str("  (lien dur)")
+            }
+            out.push_byte(10u8)
+            fi = fi + 1u64
+        }
+    }
+    out
+}
+
+fn render_tree_node(
+    mut out: std.bytes.Bytes,
+    nodes: Vec<Node>,
+    idx: i32,
+    root_size: i64,
+    prefix: str,
+    depth: i64,
+    is_root: bool,
+    is_last: bool,
+    max_depth: i64,
+) needs { DeSys } {
+    let u = idx.to_u64()
+    let sz = nodes[u].size
+    append_size_padded(mut out, sz, 10u64)
+    out.push_str("  ")
+
+    let pct_buf = std.bytes.Bytes.with_capacity(8u64)
+    if root_size > 0i64 {
+        append_f64_1(mut pct_buf, (sz.to_f64() * 100.0) / root_size.to_f64())
+    } else {
+        pct_buf.push_str("0.0")
+    }
+    let ppad = if pct_buf.len() < 5u64 { 5u64 - pct_buf.len() } else { 0u64 }
+    let pi = 0u64
+    while pi < ppad { out.push_byte(32u8); pi = pi + 1u64 }
+    out.push_bytes(pct_buf.view_of())
+    out.push_str("%  ")
+
+    if depth > 0i64 {
+        out.push_str(prefix)
+        if is_last { out.push_str("└── ") } else { out.push_str("├── ") }
+    }
+    if is_root {
+        out.push_byte(46u8)
+    } else {
+        append_textsafe(mut out, nodes[u].name.view_of())
+    }
+    if nodes[u].is_dir { out.push_byte(47u8) }
+    out.push_str(incomplete_mark(nodes[u].flags))
+    out.push_byte(10u8)
+
+    if depth >= max_depth || nodes[u].children.len() == 0u64 { return }
+
+    let next_prefix = if depth == 0i64 {
+        ""
+    } else if is_last {
+        "${prefix}    "
+    } else {
+        "${prefix}│   "
+    }
+    let kids = nodes[u].children.clone()
+    kids.sort_by { (a: i32, b: i32) -> std.Ordering =>
+        let sa = nodes[a.to_u64()].size
+        let sb = nodes[b.to_u64()].size
+        if sa > sb { std.Ordering.Less }
+        else if sa < sb { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    let ki = 0u64
+    while ki < kids.len() {
+        let last = ki + 1u64 == kids.len()
+        render_tree_node(mut out, nodes, kids[ki], root_size, next_prefix, depth + 1i64, false, last, max_depth)
+        ki = ki + 1u64
+    }
+}
+
+pub fn render_tree(res: ScanResult, max_depth: i64) -> std.bytes.Bytes needs { DeSys } {
+    let out = std.bytes.Bytes.with_capacity(8192u64)
+    let ru = res.root_idx.to_u64()
+    out.push_str("TREE SIZE VIEW (depth=")
+    out.push_i64(max_depth)
+    out.push_str(") - ")
+    let rp = node_path_bytes(res.nodes, res.root_idx)
+    append_textsafe(mut out, rp.view_of())
+    out.push_str("\n\n")
+    render_tree_node(mut out, res.nodes, res.root_idx, res.nodes[ru].size, "", 0i64, true, true, max_depth)
+    out
+}
+
+pub fn render_json(res: ScanResult, top_n: i64, now_ts: std.time.Timestamp) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(8192u64)
+    let ru = res.root_idx.to_u64()
+    let root_path = node_path_bytes(res.nodes, res.root_idx)
+    out.push_str("{\n  \"time\": ")
+    append_json_string_bytes(mut out, std.bytes.of_str(std.time.format_rfc3339(now_ts)).view_of())
+    out.push_str(",\n  \"path\": ")
+    append_json_string_bytes(mut out, root_path.view_of())
+    out.push_str(",\n  \"bytes\": ")
+    out.push_i64(res.nodes[ru].size)
+    out.push_str(",\n  \"files\": ")
+    out.push_i64(res.nodes[ru].file_count.to_i64())
+    out.push_str(",\n  \"dirs\": ")
+    out.push_i64(res.nodes[ru].dir_count.to_i64())
+    out.push_str(",\n  \"recent_bytes_24h\": ")
+    out.push_i64(res.recent_root)
+    if res.disk.total > 0i64 {
+        out.push_str(",\n  \"disk\": {\n    \"total_bytes\": ")
+        out.push_i64(res.disk.total)
+        out.push_str(",\n    \"used_bytes\": ")
+        out.push_i64(res.disk.used)
+        out.push_str(",\n    \"avail_bytes\": ")
+        out.push_i64(res.disk.avail)
+        out.push_str("\n  }")
+    }
+    out.push_str(",\n  \"incomplete\": ")
+    if is_incomplete(res.nodes[ru].flags) { out.push_str("true") } else { out.push_str("false") }
+    out.push_str(",\n  \"unreadable_count\": ")
+    out.push_i64(res.error_count)
+    out.push_str(",\n  \"unreadable\": [")
+    let ei = 0u64
+    while ei < res.errors.len() {
+        if ei > 0u64 { out.push_byte(44u8) }
+        out.push_str("\n    {\n      \"path\": ")
+        append_json_string_bytes(mut out, res.errors[ei].path.view_of())
+        out.push_str(",\n      \"error\": ")
+        append_json_string_bytes(mut out, std.bytes.of_str(res.errors[ei].err).view_of())
+        out.push_str("\n    }")
+        ei = ei + 1u64
+    }
+    if res.errors.len() > 0u64 { out.push_str("\n  ") }
+    out.push_str("],\n  \"top_dirs\": [")
+
+    let dirs = Vec.new<i32>()
+    for c in res.nodes[ru].children {
+        if res.nodes[c.to_u64()].is_dir { dirs.push(c) }
+    }
+    dirs.sort_by { (a: i32, b: i32) -> std.Ordering =>
+        let sa = res.nodes[a.to_u64()].size
+        let sb = res.nodes[b.to_u64()].size
+        if sa > sb { std.Ordering.Less }
+        else if sa < sb { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    let lim = top_n.to_u64()
+    let di = 0u64
+    while di < dirs.len() && di < lim {
+        let cidx = dirs[di]
+        let cu = cidx.to_u64()
+        if di > 0u64 { out.push_byte(44u8) }
+        out.push_str("\n    {\n      \"path\": ")
+        let cp = node_path_bytes(res.nodes, cidx)
+        append_json_string_bytes(mut out, cp.view_of())
+        out.push_str(",\n      \"bytes\": ")
+        out.push_i64(res.nodes[cu].size)
+        out.push_str(",\n      \"freeable_bytes\": ")
+        out.push_i64(freeable(res.nodes, res.pinned, cidx))
+        if res.nodes[cu].file_count != 0i32 {
+            out.push_str(",\n      \"files\": ")
+            out.push_i64(res.nodes[cu].file_count.to_i64())
+        }
+        if res.nodes[cu].dir_count != 0i32 {
+            out.push_str(",\n      \"dirs\": ")
+            out.push_i64(res.nodes[cu].dir_count.to_i64())
+        }
+        if is_incomplete(res.nodes[cu].flags) {
+            out.push_str(",\n      \"incomplete\": true")
+        }
+        out.push_str("\n    }")
+        di = di + 1u64
+    }
+    if di > 0u64 { out.push_str("\n  ") }
+    out.push_str("],\n  \"top_files\": [")
+
+    let fi = 0u64
+    while fi < res.top_files.len() && fi < lim {
+        let fidx = res.top_files[fi]
+        let fu = fidx.to_u64()
+        if fi > 0u64 { out.push_byte(44u8) }
+        out.push_str("\n    {\n      \"path\": ")
+        let fp = node_path_bytes(res.nodes, fidx)
+        append_json_string_bytes(mut out, fp.view_of())
+        out.push_str(",\n      \"bytes\": ")
+        out.push_i64(res.nodes[fu].size)
+        out.push_str(",\n      \"freeable_bytes\": ")
+        out.push_i64(freeable(res.nodes, res.pinned, fidx))
+        out.push_str("\n    }")
+        fi = fi + 1u64
+    }
+    if fi > 0u64 { out.push_str("\n  ") }
+    out.push_str("]\n}\n")
+    out
+}
+
+fn append_ncdu_info(mut out: std.bytes.Bytes, n: Node, is_root: bool, mut last_dev: u64) {
+    out.push_str("{\"name\":")
+    append_json_string_bytes(mut out, n.name.view_of())
+    let own = if n.is_dir { n.own_size } else { n.size }
+    if own > 0i64 {
+        out.push_str(",\"asize\":")
+        out.push_i64(own)
+        out.push_str(",\"dsize\":")
+        out.push_i64(own)
+    }
+    if n.is_dir && !is_root && (n.flags & FLAG_MOUNT_ROOT) != 0u8 {
+        last_dev = last_dev + 1u64
+        out.push_str(",\"dev\":")
+        out.push_u64(last_dev)
+    }
+    if n.mod_time > 0i64 {
+        out.push_str(",\"mtime\":")
+        out.push_i64(n.mod_time)
+    }
+    if (n.flags & FLAG_UNREADABLE) != 0u8 {
+        out.push_str(",\"read_error\":true")
+    }
+    out.push_byte(125u8)
+}
+
+pub fn render_ncdu(res: ScanResult, progver: str, now_sec: i64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(65536u64)
+    out.push_str("[1,2,{\"progname\":\"disk-explorer\"")
+    if progver.len() > 0u64 {
+        out.push_str(",\"progver\":")
+        append_json_string_bytes(mut out, std.bytes.of_str(progver).view_of())
+    }
+    out.push_str(",\"timestamp\":")
+    out.push_i64(now_sec)
+    if res.host.len() > 0u64 {
+        out.push_str(",\"de_host\":")
+        append_json_string_bytes(mut out, std.bytes.of_str(res.host).view_of())
+    }
+    if res.disk.total > 0i64 {
+        out.push_str(",\"de_fs_total\":")
+        out.push_i64(res.disk.total)
+        out.push_str(",\"de_fs_used\":")
+        out.push_i64(res.disk.used)
+        out.push_str(",\"de_fs_avail\":")
+        out.push_i64(res.disk.avail)
+    }
+    out.push_str("},\n")
+
+    let last_dev = 0u64
+    let ru = res.root_idx.to_u64()
+    if res.nodes[ru].is_dir { out.push_byte(91u8) }
+    append_ncdu_info(mut out, res.nodes[ru], true, mut last_dev)
+
+    if res.nodes[ru].is_dir {
+        // Iterative DFS stack of (node_idx, next_child_i)
+        let stack_node = Vec.new<i32>()
+        let stack_i = Vec.new<u64>()
+        stack_node.push(res.root_idx)
+        stack_i.push(0u64)
+        while stack_node.len() > 0u64 {
+            let top = stack_node.len() - 1u64
+            let cur = stack_node[top].to_u64()
+            let ci = stack_i[top]
+            if ci >= res.nodes[cur].children.len() {
+                out.push_byte(93u8)
+                let _ = stack_node.pop() ?? 0i32
+                let _ = stack_i.pop() ?? 0u64
+            } else {
+                let child = res.nodes[cur].children[ci]
+                stack_i[top] = ci + 1u64
+                let cu = child.to_u64()
+                out.push_str(",\n")
+                if res.nodes[cu].is_dir { out.push_byte(91u8) }
+                append_ncdu_info(mut out, res.nodes[cu], false, mut last_dev)
+                if res.nodes[cu].is_dir {
+                    stack_node.push(child)
+                    stack_i.push(0u64)
+                }
+            }
+        }
+    }
+    out.push_str("]\n")
+    out
+}
+
+pub struct PromEntry {
+    pub node_idx: i32,
+    pub labels: str,
+}
+
+pub fn render_prom(res: ScanResult, max_depth_in: i64, now_sec: i64) -> std.bytes.Bytes {
+    let max_depth = if max_depth_in <= 0i64 { 2i64 } else { max_depth_in }
+    let min_bytes = 104857600i64
+    let const_labels = std.bytes.Bytes.new()
+    if res.host.len() > 0u64 {
+        const_labels.push_str("host=\"")
+        append_prom_label_bytes(mut const_labels, std.bytes.of_str(res.host).view_of())
+        const_labels.push_byte(34u8)
+    }
+
+    let dirs = Vec.new<PromEntry>()
+    let seen = Set.new<str>()
+    let stack_node = Vec.new<i32>()
+    let stack_depth = Vec.new<i64>()
+    let stack_path = Vec.new<Vec<u8>>()
+    stack_node.push(res.root_idx)
+    stack_depth.push(0i64)
+    stack_path.push(node_path_bytes(res.nodes, res.root_idx))
+
+    while stack_node.len() > 0u64 {
+        let nidx = stack_node.pop() ?? 0i32
+        let depth = stack_depth.pop() ?? 0i64
+        let p = stack_path.pop() ?? Vec.new<u8>()
+        let lb = std.bytes.Bytes.new()
+        lb.push_byte(123u8)
+        if const_labels.len() > 0u64 {
+            lb.push_bytes(const_labels.view_of())
+            lb.push_byte(44u8)
+        }
+        lb.push_str("path=\"")
+        append_prom_label_bytes(mut lb, p.view_of())
+        lb.push_str("\"}")
+        let lstr = lb.to_str() ?? ""
+        if !seen.contains(lstr) {
+            let _ = seen.insert(lstr.clone())
+            dirs.push(PromEntry { node_idx: nidx, labels: lstr })
+        }
+        if depth >= max_depth { continue }
+        let kids = Vec.new<i32>()
+        for c in res.nodes[nidx.to_u64()].children {
+            let cu = c.to_u64()
+            if res.nodes[cu].is_dir && res.nodes[cu].size >= min_bytes {
+                kids.push(c)
+            }
+        }
+        kids.sort_by { (a: i32, b: i32) -> std.Ordering =>
+            cmp_bytes(res.nodes[a.to_u64()].name.view_of(), res.nodes[b.to_u64()].name.view_of())
+        }
+        let ki = kids.len()
+        while ki > 0u64 {
+            ki = ki - 1u64
+            let c = kids[ki]
+            let cp = join_path_bytes(p.view_of(), res.nodes[c.to_u64()].name.view_of())
+            stack_node.push(c)
+            stack_depth.push(depth + 1i64)
+            stack_path.push(move cp)
+        }
+    }
+
+    let out = std.bytes.Bytes.with_capacity(8192u64)
+    out.push_str("# HELP disk_explorer_directory_bytes Disk usage of a directory, du-style (bytes).\n# TYPE disk_explorer_directory_bytes gauge\n")
+    for d in dirs {
+        out.push_str("disk_explorer_directory_bytes")
+        out.push_str(d.labels)
+        out.push_byte(32u8)
+        out.push_i64(res.nodes[d.node_idx.to_u64()].size)
+        out.push_byte(10u8)
+    }
+    out.push_str("# HELP disk_explorer_directory_files Number of files below a directory.\n# TYPE disk_explorer_directory_files gauge\n")
+    for d in dirs {
+        out.push_str("disk_explorer_directory_files")
+        out.push_str(d.labels)
+        out.push_byte(32u8)
+        out.push_i64(res.nodes[d.node_idx.to_u64()].file_count.to_i64())
+        out.push_byte(10u8)
+    }
+    out.push_str("# HELP disk_explorer_directory_incomplete 1 if part of the directory could not be read.\n# TYPE disk_explorer_directory_incomplete gauge\n")
+    for d in dirs {
+        out.push_str("disk_explorer_directory_incomplete")
+        out.push_str(d.labels)
+        out.push_byte(32u8)
+        if is_incomplete(res.nodes[d.node_idx.to_u64()].flags) { out.push_byte(49u8) } else { out.push_byte(48u8) }
+        out.push_byte(10u8)
+    }
+    out.push_str("# HELP disk_explorer_scan_timestamp_seconds Unix time when the scan finished.\n# TYPE disk_explorer_scan_timestamp_seconds gauge\ndisk_explorer_scan_timestamp_seconds")
+    if const_labels.len() > 0u64 {
+        out.push_byte(123u8)
+        out.push_bytes(const_labels.view_of())
+        out.push_byte(125u8)
+    }
+    out.push_byte(32u8)
+    out.push_i64(now_sec)
+    out.push_byte(10u8)
+    out
+}
