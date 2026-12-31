@@ -9,6 +9,7 @@ mod scanner;
 mod snapshot;
 mod textsafe;
 mod timeutil;
+mod live;
 mod tui;
 mod updater;
 #[cfg(test)]

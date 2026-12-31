@@ -129,7 +129,7 @@ pub fn latest_release() -> Result<String, String> {
             "Accept: application/vnd.github+json",
             "-H",
             "User-Agent: disk-explorer",
-            API_URL,
+            &api_url(),
         ])
         .output()
         .map_err(|e| format!("curl introuvable ou échec : {}", e))?;
@@ -160,7 +160,7 @@ pub fn verify_checksum(path: &Path, name: &str, sums: &str) -> Result<(), String
         let mut parts = line.split_whitespace();
         if let (Some(hash), Some(fname), None) = (parts.next(), parts.next(), parts.next()) {
             if fname == name {
-                expected = Some(hash.to_lowercase());
+                expected = Some(hash.to_string());
                 break;
             }
         }
@@ -259,4 +259,73 @@ pub fn current_platform() -> (&'static str, &'static str) {
         other => other,
     };
     (goos, goarch)
+}
+
+pub fn update_available(current: &str) -> Option<String> {
+    if current == "dev" || current.is_empty() || !current.starts_with('v') {
+        return None;
+    }
+    let latest = latest_release().ok()?;
+    if latest.is_empty() || !newer(&latest, current) {
+        return None;
+    }
+    Some(latest)
+}
+
+pub fn can_self_update() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let Some(dir) = exe.parent() else { return false };
+    let probe = dir.join(format!(".disk-explorer-write-test-{}", std::process::id()));
+    match fs::File::create(&probe) {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(feature = "test-update-url")]
+fn download_base() -> String {
+    std::env::var("DISK_EXPLORER_UPDATE_BASE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| REPO_URL.to_string())
+}
+
+#[cfg(not(feature = "test-update-url"))]
+fn download_base() -> String {
+    REPO_URL.to_string()
+}
+
+/// Download and verify the release next to the running executable.
+pub fn prefetch(tag: &str) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.parent().ok_or("dossier exécutable introuvable")?;
+    let tmp = dir.join(format!(
+        "disk-explorer-{}-{}.tmp",
+        std::process::id(),
+        crate::timeutil::now_unix_nanos()
+    ));
+    let (goos, goarch) = current_platform();
+    fetch_binary(&download_base(), tag, goos, goarch, &tmp)?;
+    Ok(tmp)
+}
+
+pub fn install(file: &Path, exe: &Path) -> Result<(), String> {
+    fs::set_permissions(file, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    fs::rename(file, &exe).map_err(|e| e.to_string())
+}
+
+#[cfg(feature = "test-update-url")]
+fn api_url() -> String {
+    std::env::var("DISK_EXPLORER_UPDATE_API")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| API_URL.to_string())
+}
+
+#[cfg(not(feature = "test-update-url"))]
+fn api_url() -> String {
+    API_URL.to_string()
 }

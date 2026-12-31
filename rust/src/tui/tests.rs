@@ -251,3 +251,59 @@ fn tui_filter_top_files_rescan_and_growth() {
 
     let _ = fs::remove_dir_all(&d);
 }
+
+#[test]
+fn tui_activity_opens_and_imported_refuses() {
+    let d = temp_dir("act");
+    fs::write(d.join("a.bin"), vec![0u8; 4096]).unwrap();
+    let mut m = scanned_model(&d, false, None);
+    let act = m.handle_key(Key::Char('a'));
+    assert_eq!(act, crate::tui::model::Action::StartActivity);
+    assert_eq!(m.mode, ViewMode::Activity);
+    assert!(m.act_lines.is_none());
+    let v = strip_ansi(&m.view());
+    assert!(v.contains("ACTIVITÉ EN DIRECT (rafraîchie toutes les 2 s)"), "{}", v);
+    assert!(v.contains("Première mesure"), "{}", v);
+    m.act_lines = Some(vec![
+        "  FICHIERS QUI GROSSISSENT SUR CE SYSTÈME DE FICHIERS".into(),
+        "    (aucun parmi les fichiers ouverts par les plus gros écrivains)".into(),
+    ]);
+    let v2 = strip_ansi(&m.view());
+    assert!(v2.contains("FICHIERS QUI GROSSISSENT"));
+    m.handle_key(Key::Char('a'));
+    assert_eq!(m.mode, ViewMode::List);
+
+    m.live_enabled = false;
+    m.imported = true;
+    let act2 = m.handle_key(Key::Char('a'));
+    assert_eq!(act2, crate::tui::model::Action::None);
+    assert!(m.status.contains("indisponible"));
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn tui_update_ready_install_and_dismiss() {
+    let d = temp_dir("upd");
+    fs::write(d.join("a.bin"), vec![0u8; 4096]).unwrap();
+    let mut m = scanned_model(&d, true, None);
+    m.update_state = UpdateState::Ready;
+    m.update_tag = "v9.9.9".into();
+    m.update_file = d.join("prefetched.tmp").to_string_lossy().into_owned();
+    fs::write(&m.update_file, b"bin").unwrap();
+    let v = strip_ansi(&m.view());
+    assert!(v.contains("Mise à jour v9.9.9 prête"), "{}", v);
+    // --read-only does not block accepting an update, same as Go.
+    let act = m.handle_key(Key::Char('u'));
+    assert_eq!(act, crate::tui::model::Action::InstallUpdate);
+    assert_eq!(m.pending_update, m.update_file);
+
+    let mut m2 = scanned_model(&d, false, None);
+    let file = d.join("drop.tmp");
+    fs::write(&file, b"x").unwrap();
+    m2.update_state = UpdateState::Ready;
+    m2.update_file = file.to_string_lossy().into_owned();
+    m2.handle_key(Key::Char('i'));
+    assert_eq!(m2.update_state, UpdateState::Dismissed);
+    assert!(!file.exists());
+    let _ = fs::remove_dir_all(&d);
+}

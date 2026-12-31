@@ -20,20 +20,48 @@ use term::{terminal_size, RawTerminal};
 enum BgMsg {
     Progress { current: String, elapsed: Duration },
     Done { res: Result<(scanner::ScanResult, DiskInfo), String> },
+    Activity { gen: u64, path: String, lines: Vec<String> },
+    Fill { path: String, text: String },
+    UpdateAvailable { tag: String },
+    UpdatePrefetched { file: String, err: Option<String> },
 }
 
-fn run_loop(mut m: Model, rx: mpsc::Receiver<BgMsg>) -> u8 {
+fn run_loop(mut m: Model, rx: mpsc::Receiver<BgMsg>, tx: mpsc::Sender<BgMsg>, updates: bool) -> (u8, String) {
     let raw = match RawTerminal::enter() {
         Ok(r) => r,
         Err(e) => {
             eprintln!("Erreur terminal : {}", e);
-            return EXIT_FATAL;
+            return (EXIT_FATAL, String::new());
         }
     };
     let (w, h) = terminal_size();
     m.width = w;
     m.height = h;
     let _ = raw.draw(&m.view());
+
+    let live = std::sync::Arc::new(std::sync::Mutex::new(crate::live::LiveState::new()));
+    let mut next_fill = Instant::now();
+    let mut next_activity: Option<Instant> = None;
+    let mut activity_gen = 0u64;
+
+    if updates && crate::updater::check_enabled() {
+        let txu = tx.clone();
+        let ver = m.version.clone();
+        thread::spawn(move || {
+            if let Some(tag) = crate::updater::update_available(&ver) {
+                let _ = txu.send(BgMsg::UpdateAvailable { tag });
+            }
+        });
+    }
+    if m.live_enabled {
+        let txf = tx.clone();
+        let livef = live.clone();
+        let path = m.path.clone();
+        thread::spawn(move || {
+            let text = livef.lock().unwrap().fill_header(&path);
+            let _ = txf.send(BgMsg::Fill { path, text });
+        });
+    }
 
     let mut last_tick = Instant::now();
     loop {
@@ -45,6 +73,54 @@ fn run_loop(mut m: Model, rx: mpsc::Receiver<BgMsg>) -> u8 {
                 BgMsg::Progress { current, elapsed } => {
                     m.progress.current = current;
                     m.progress.elapsed = elapsed;
+                }
+                BgMsg::Activity { gen, path, lines } => {
+                    if m.mode == model::ViewMode::Activity && gen == m.act_gen && path == m.path {
+                        m.act_lines = Some(lines);
+                    }
+                }
+                BgMsg::Fill { path, text } => {
+                    if path == m.path {
+                        m.fill_text = text;
+                    }
+                }
+                BgMsg::UpdateAvailable { tag } => {
+                    m.update_tag = tag.clone();
+                    if !crate::updater::can_self_update() {
+                        m.update_state = model::UpdateState::Notice;
+                    } else {
+                        m.update_state = model::UpdateState::Downloading;
+                        let txp = tx.clone();
+                        thread::spawn(move || {
+                            match crate::updater::prefetch(&tag) {
+                                Ok(file) => {
+                                    let _ = txp.send(BgMsg::UpdatePrefetched {
+                                        file: file.to_string_lossy().into_owned(),
+                                        err: None,
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = txp.send(BgMsg::UpdatePrefetched {
+                                        file: String::new(),
+                                        err: Some(e),
+                                    });
+                                }
+                            }
+                        });
+                    }
+                }
+                BgMsg::UpdatePrefetched { file, err } => {
+                    if m.update_state == model::UpdateState::Dismissed {
+                        if !file.is_empty() {
+                            let _ = std::fs::remove_file(&file);
+                        }
+                    } else if let Some(e) = err {
+                        m.update_state = model::UpdateState::Failed;
+                        m.update_err = e;
+                    } else {
+                        m.update_state = model::UpdateState::Ready;
+                        m.update_file = file;
+                    }
                 }
                 BgMsg::Done { res } => match res {
                     Ok((scan_res, disk)) => {
@@ -60,7 +136,7 @@ fn run_loop(mut m: Model, rx: mpsc::Receiver<BgMsg>) -> u8 {
         if let Some(err) = m.fatal_err {
             drop(raw);
             eprintln!("Erreur : {}", err);
-            return EXIT_FATAL;
+            return (EXIT_FATAL, String::new());
         }
 
         // Check terminal resize
@@ -77,6 +153,36 @@ fn run_loop(mut m: Model, rx: mpsc::Receiver<BgMsg>) -> u8 {
             dirty = true;
         }
 
+        if m.live_enabled && Instant::now() >= next_fill {
+            next_fill = Instant::now() + Duration::from_secs(2);
+            let txf = tx.clone();
+            let livef = live.clone();
+            let path = m.path.clone();
+            thread::spawn(move || {
+                let text = livef.lock().unwrap().fill_header(&path);
+                let _ = txf.send(BgMsg::Fill { path, text });
+            });
+        }
+        if m.mode == model::ViewMode::Activity && m.live_enabled {
+            if activity_gen != m.act_gen {
+                activity_gen = m.act_gen;
+                next_activity = Some(Instant::now());
+            }
+            if next_activity.map(|t| Instant::now() >= t).unwrap_or(false) {
+                next_activity = Some(Instant::now() + Duration::from_secs(2));
+                let txa = tx.clone();
+                let livea = live.clone();
+                let path = m.path.clone();
+                let gen = m.act_gen;
+                thread::spawn(move || {
+                    let lines = livea.lock().unwrap().activity(&path);
+                    let _ = txa.send(BgMsg::Activity { gen, path, lines });
+                });
+            }
+        } else {
+            next_activity = None;
+        }
+
         if dirty {
             let _ = raw.draw(&m.view());
         }
@@ -84,6 +190,10 @@ fn run_loop(mut m: Model, rx: mpsc::Receiver<BgMsg>) -> u8 {
         match raw.poll_key(Duration::from_millis(50)) {
             Ok(Some(key)) => match m.handle_key(key) {
                 Action::Quit => break,
+                Action::InstallUpdate => break,
+                Action::StartActivity => {
+                    let _ = raw.draw(&m.view());
+                }
                 Action::CopyOsc52(text) => {
                     raw.write_osc52(&text);
                     let _ = raw.draw(&m.view());
@@ -96,7 +206,31 @@ fn run_loop(mut m: Model, rx: mpsc::Receiver<BgMsg>) -> u8 {
             Err(_) => break,
         }
     }
-    EXIT_OK
+    (EXIT_OK, m.pending_update.clone())
+}
+
+fn finish_update(code: u8, pending: String) -> u8 {
+    if code != EXIT_OK || pending.is_empty() {
+        return code;
+    }
+    // Save the path before installing: on Linux /proc/self/exe points to
+    // "<path> (deleted)" once the running executable has been replaced.
+    let exe = std::env::current_exe()
+        .ok()
+        .or_else(|| std::env::args_os().next().map(std::path::PathBuf::from))
+        .unwrap_or_else(|| std::path::PathBuf::from("disk-explorer"));
+    if let Err(e) = crate::updater::install(std::path::Path::new(&pending), &exe) {
+        eprintln!("Erreur pendant l'installation de la mise à jour : {}", e);
+        return EXIT_FATAL;
+    }
+    println!("Mise à jour installée — relance de disk-explorer…");
+    use std::os::unix::process::CommandExt;
+    let err = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).exec();
+    eprintln!(
+        "Erreur au redémarrage ({}) — relancez disk-explorer manuellement",
+        err
+    );
+    EXIT_FATAL
 }
 
 pub fn run_local(cfg: &Config, opts: ScanOptions) -> u8 {
@@ -122,6 +256,7 @@ pub fn run_local(cfg: &Config, opts: ScanOptions) -> u8 {
     let hist_store = hist.store;
     let hist_id = hist.id;
     let hist_mode = hist.mode;
+    let tx_scan = tx.clone();
     thread::spawn(move || {
         let res = scanner::scan(&scan_path, &opts).map(|r| {
             if let Some(st) = hist_store {
@@ -137,10 +272,11 @@ pub fn run_local(cfg: &Config, opts: ScanOptions) -> u8 {
             let d = get_disk_info(&scan_path);
             (r, d)
         });
-        let _ = tx.send(BgMsg::Done { res });
+        let _ = tx_scan.send(BgMsg::Done { res });
     });
 
-    run_loop(m, rx)
+    let (code, pending) = run_loop(m, rx, tx, true);
+    finish_update(code, pending)
 }
 
 pub fn run_from_source(cfg: &Config, src: Source) -> u8 {
@@ -165,8 +301,9 @@ pub fn run_from_source(cfg: &Config, src: Source) -> u8 {
         src.disk,
     );
     m.load_scan(src.res, src.disk);
-    let (_tx, rx) = mpsc::channel();
-    run_loop(m, rx)
+    let (tx, rx) = mpsc::channel();
+    let (code, pending) = run_loop(m, rx, tx, false);
+    finish_update(code, pending)
 }
 
 pub fn run_remote(cfg: &Config, target: Target) -> u8 {
@@ -189,9 +326,10 @@ pub fn run_remote(cfg: &Config, target: Target) -> u8 {
 
     let (tx, rx) = mpsc::channel();
     let cfg_clone = cfg.clone();
+    let tx_remote = tx.clone();
     thread::spawn(move || {
         let start = Instant::now();
-        let tx_prog = tx.clone();
+        let tx_prog = tx_remote.clone();
         let res = remote_source(&cfg_clone, &target, |s| {
             let _ = tx_prog.send(BgMsg::Progress {
                 current: s.to_string(),
@@ -199,8 +337,9 @@ pub fn run_remote(cfg: &Config, target: Target) -> u8 {
             });
         })
         .map(|src| (src.res, src.disk));
-        let _ = tx.send(BgMsg::Done { res });
+        let _ = tx_remote.send(BgMsg::Done { res });
     });
 
-    run_loop(m, rx)
+    let (code, pending) = run_loop(m, rx, tx, false);
+    finish_update(code, pending)
 }

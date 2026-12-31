@@ -82,6 +82,8 @@ pub enum Action {
     None,
     Quit,
     CopyOsc52(String),
+    StartActivity,
+    InstallUpdate,
 }
 
 pub struct Model {
@@ -143,6 +145,11 @@ pub struct Model {
     pub update_state: UpdateState,
     pub update_tag: String,
     pub update_err: String,
+    pub update_file: String,
+    pub pending_update: String,
+    pub fill_text: String,
+    pub act_gen: u64,
+    pub live_enabled: bool,
 }
 
 impl Model {
@@ -218,6 +225,11 @@ impl Model {
             update_state: UpdateState::None,
             update_tag: String::new(),
             update_err: String::new(),
+            update_file: String::new(),
+            pending_update: String::new(),
+            fill_text: String::new(),
+            act_gen: 0,
+            live_enabled: !imported,
         }
     }
 
@@ -380,6 +392,25 @@ impl Model {
             return Action::None;
         }
 
+        // Update keys work while scanning, like Go.
+        if key == Key::Char('u') && self.update_state == UpdateState::Ready {
+            self.pending_update = self.update_file.clone();
+            return Action::InstallUpdate;
+        }
+        if key == Key::Char('i')
+            && matches!(
+                self.update_state,
+                UpdateState::Downloading | UpdateState::Ready | UpdateState::Notice
+            )
+        {
+            if !self.update_file.is_empty() {
+                let _ = std::fs::remove_file(&self.update_file);
+            }
+            self.update_state = UpdateState::Dismissed;
+            self.update_file.clear();
+            return Action::None;
+        }
+
         // While scanning, only 'q' quits
         if self.state == State::Scanning {
             if key == Key::Char('q') {
@@ -536,9 +567,16 @@ impl Model {
                 self.open_why();
             }
             Key::Char('a') => {
-                self.mode = ViewMode::Activity;
-                self.over_sel = 0;
-                self.over_off = 0;
+                if !self.live_enabled {
+                    self.set_status("Activité en direct indisponible sur ce système", true);
+                } else {
+                    self.mode = ViewMode::Activity;
+                    self.over_sel = 0;
+                    self.over_off = 0;
+                    self.act_lines = None;
+                    self.act_gen = self.act_gen.wrapping_add(1);
+                    return Action::StartActivity;
+                }
             }
             Key::Char('y') => {
                 if let Some(&id) = self.entries.get(self.selected) {
@@ -552,9 +590,22 @@ impl Model {
             Key::Char('r') => {
                 self.rescan_current();
             }
+            Key::Char('u') => {
+                if self.update_state == UpdateState::Ready {
+                    self.pending_update = self.update_file.clone();
+                    return Action::InstallUpdate;
+                }
+            }
             Key::Char('i') => {
-                if matches!(self.update_state, UpdateState::Ready | UpdateState::Notice) {
+                if matches!(
+                    self.update_state,
+                    UpdateState::Downloading | UpdateState::Ready | UpdateState::Notice
+                ) {
+                    if !self.update_file.is_empty() {
+                        let _ = std::fs::remove_file(&self.update_file);
+                    }
                     self.update_state = UpdateState::Dismissed;
+                    self.update_file.clear();
                 }
             }
             _ => {}

@@ -211,6 +211,10 @@ impl Model {
             if self.disk.avail < self.disk.total / 10 {
                 disk_line = yellow(&disk_line);
             }
+            if !self.fill_text.is_empty() {
+                disk_line.push_str("  ");
+                disk_line.push_str(&yellow(&self.fill_text));
+            }
             lines.push(disk_line);
         }
 
@@ -285,7 +289,7 @@ impl Model {
             "[Entrée] valider filtre  [Échap] annuler  [Retour] effacer"
         } else {
             match self.mode {
-                ViewMode::List => "[?] aide  [⏎] ouvrir  [←] retour  [/] filtrer  [s/n/t/c] tri  [espace] marquer  [d] suppr  [f] gros fichiers  [w] df≠du  [r] rescan  [y] copier  [q] quitter",
+                ViewMode::List => "[?] aide  [⏎] ouvrir  [←] retour  [/] filtrer  [s/n/t/c] tri  [espace] marquer  [d] suppr  [f] gros fichiers  [w] df≠du  [a] activité  [r] rescan  [y] copier  [q] quitter",
                 ViewMode::Marks => "[x] écrire le plan  [D] tout supprimer  [espace] démarquer  [⏎] aller à  [Échap] retour",
                 ViewMode::TopFiles => "[⏎] aller au fichier  [espace] marquer  [d] supprimer  [y] copier  [Échap] retour",
                 ViewMode::Errors => "[⏎] aller au dossier  [y] copier  [Échap] retour",
@@ -689,10 +693,10 @@ impl Model {
                 };
             }
             ViewMode::Activity => {
-                title = format!("ACTIVITÉ EN DIRECT — {}", clean_str(&self.path));
+                title = format!("ACTIVITÉ EN DIRECT (rafraîchie toutes les 2 s) — {}", clean_str(&self.path));
                 items = match &self.act_lines {
                     Some(l) => l.clone(),
-                    None => vec!["  non disponible dans cette vue (utilisez --why ou la version Go pour l'activité /proc en continu)".to_string()],
+                    None => vec!["  Première mesure… les débits apparaissent au relevé suivant (2 s), les fichiers au troisième.".to_string()],
                 };
             }
             ViewMode::List => {}

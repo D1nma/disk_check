@@ -3,6 +3,11 @@ name = "disk-explorer"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+default = []
+# Test-only: allows overriding update URLs to use a local fake server.
+test-update-url = []
+
 [dependencies]
 libc = "0.2"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
