@@ -90,3 +90,94 @@ fn test_ncdu_error_cases() {
     assert!(matches!(export_ncdu::read_ncdu(&b"[2,0,{},[{\"name\":\"/\"}]]"[..]), Err(NcduError::UnsupportedVersion(_))));
     assert!(matches!(export_ncdu::read_ncdu(&b"[1,2,{},[{\"name\":\"/\"}]] extra"[..]), Err(NcduError::Format(_))));
 }
+
+
+#[test]
+fn test_reconcile_lines_branches() {
+    use crate::reconcile::{self, DeletedFile, FsInfo};
+
+    let fs = FsInfo {
+        mount_point: "/var".to_string(),
+        source: "/dev/sda1".to_string(),
+        fs_type: "ext4".to_string(),
+        dev: 1,
+        total: 100 << 30,
+        used: 50 << 30,
+        avail: 45 << 30,
+        reserved: 5 << 30,
+        inodes: 1000,
+        inodes_free: 50, // 95% used -> inode warning
+    };
+    let del = vec![DeletedFile {
+        pid: 1234,
+        comm: "java".to_string(),
+        fd: 7,
+        holders: 3,
+        path: "/var/log/app.log".to_string(),
+        size: 10 << 30,
+        dev: 1,
+        ino: 99,
+    }];
+    let rep = reconcile::build(fs, 30 << 30, true, 2, del, 1);
+    let out = reconcile::lines(&rep, 10).join("\n");
+    assert!(out.contains("Système de fichiers : /var (ext4, /dev/sda1)"));
+    assert!(out.contains("fichiers supprimés mais encore ouverts (1)"));
+    assert!(out.contains("java (pid 1234, fd 7, +2 autres)"));
+    assert!(out.contains("truncate -s 0 /proc/1234/fd/7"));
+    assert!(out.contains("mount --bind /var /mnt"));
+    assert!(out.contains("2 dossiers illisibles"));
+    assert!(out.contains("1 processus non inspecté"));
+    assert!(out.contains("Inodes : 95 % utilisés (50 libres)"));
+    assert!(out.contains("Réservé root : 5.0 GiB (5 % — invisible"));
+
+    // Negative gap + !covers + btrfs hint
+    let fs_btrfs = FsInfo {
+        mount_point: "/data".to_string(),
+        source: "/dev/sdb1".to_string(),
+        fs_type: "btrfs".to_string(),
+        dev: 2,
+        total: 100 << 30,
+        used: 20 << 30,
+        avail: 75 << 30,
+        reserved: 5 << 30,
+        inodes: 0,
+        inodes_free: 0,
+    };
+    let rep_neg = reconcile::build(fs_btrfs.clone(), 25 << 30, true, 0, vec![], 0);
+    let out_neg = reconcile::lines(&rep_neg, 10).join("\n");
+    assert!(out_neg.contains("Le scan trouve 5.0 GiB de plus que df"));
+    assert!(out_neg.contains("Libre mais non disponible : 5.0 GiB (estimation btrfs"));
+
+    let rep_uncov = reconcile::build(fs_btrfs, 10 << 30, false, 1, vec![], 0);
+    let out_uncov = reconcile::lines(&rep_uncov, 10).join("\n");
+    assert!(out_uncov.contains("Écart non calculable"));
+    assert!(out_uncov.contains("1 dossier illisible"));
+}
+
+#[test]
+fn test_snapshot_roundtrip_and_growth() {
+    use crate::snapshot::{Snapshot, Store};
+    let root = temp_dir("snap");
+    let state = temp_dir("snap_state");
+    fs::create_dir_all(root.join("logs")).unwrap();
+    fs::write(root.join("logs/a.log"), vec![0u8; 2 << 20]).unwrap();
+
+    let opts = ScanOptions { same_device: false, excludes: vec![], workers: 1 };
+    let r1 = scanner::scan(root.to_str().unwrap().as_bytes(), &opts).unwrap();
+    let store = Store { dir: state.join("snapshots") };
+    let s1 = Snapshot::from_tree(&r1.tree, root.to_str().unwrap(), "global", 2, 1700000000);
+    store.save(&s1).unwrap();
+
+    // Grow logs/b.log by 3 MiB
+    fs::write(root.join("logs/b.log"), vec![0u8; 3 << 20]).unwrap();
+    let r2 = scanner::scan(root.to_str().unwrap().as_bytes(), &opts).unwrap();
+    let prev = store.latest(root.to_str().unwrap(), "global").unwrap();
+    let growth = prev.top_growth(&r2.tree, 10);
+    assert_eq!(growth.len(), 1);
+    assert_eq!(growth[0].path, b"logs/b.log");
+    assert!(growth[0].delta >= (3 << 20));
+    assert!(!growth[0].exact);
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}
