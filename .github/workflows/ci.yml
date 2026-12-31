@@ -43,6 +43,16 @@ jobs:
       - name: Test (race detector)
         run: go test -race ./...
 
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Test
+        run: |
+          cargo test --manifest-path rust/Cargo.toml --locked
+          cargo test --manifest-path rust/Cargo.toml --locked --features test-update-url
+
   macos:
     # walk_unix.go, mtime_darwin.go and the darwin statfs paths only run here.
     runs-on: macos-latest

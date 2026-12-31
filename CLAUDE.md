@@ -139,7 +139,7 @@ bats tests/is_integer.bats --filter "is_integer: zero"
 | Workflow | Trigger | Action |
 |----------|---------|--------|
 | `ci.yml` | Push / PR to `main` | gofmt, `go vet`, `go test -race ./...`; macOS `go test`; Bash: `build.sh` sync check, shellcheck (errors), `tests/run_tests.sh`, bats; cross-compile of every release target |
-| `release.yml` | Push of a `v*` tag | Build 14 static binaries (12 Linux archs, 2 macOS) with version ldflags, generate `SHA256SUMS`, publish GitHub Release |
+| `release.yml` | Push of a `v*` tag | Build 14 static binaries (12 Linux archs, 2 macOS) with version ldflags, generate `SHA256SUMS`, publish GitHub Release. Rust assets (`disk-explorer-rust-linux-{amd64,arm64}`) are added only when the repository variable `PUBLISH_RUST` is `true`; the Rust updater never downloads the Go names |
 
 Go version is read from `go.mod` via `go-version-file: 'go.mod'` in `actions/setup-go`.
 

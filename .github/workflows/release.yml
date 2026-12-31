@@ -89,10 +89,60 @@ jobs:
             disk-explorer-${{ matrix.goos }}-${{ matrix.goarch }}
             disk-explorer-${{ matrix.goos }}-${{ matrix.goarch }}.sha256
 
+  # Rust build, published NEXT TO the Go binaries under distinct names
+  # (disk-explorer-rust-*), the only names the Rust updater downloads.
+  # Off until the repository variable PUBLISH_RUST is set to "true": Go stays
+  # the published version. Never enable the test-update-url feature here.
+  build-rust:
+    if: vars.PUBLISH_RUST == 'true'
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            goarch: amd64
+          - target: aarch64-unknown-linux-musl
+            goarch: arm64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Test
+        run: cargo test --manifest-path rust/Cargo.toml --locked
+
+      - name: Build binary
+        env:
+          TARGET: ${{ matrix.target }}
+          ASSET: disk-explorer-rust-linux-${{ matrix.goarch }}
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+        run: |
+          # Same grammar as updater::is_valid_release_tag: any other tag would
+          # build a binary that never updates.
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.]+)?$ ]] || exit 1
+          export DISK_EXPLORER_VERSION="$GITHUB_REF_NAME"
+          rustup target add "$TARGET"
+          cargo build --manifest-path rust/Cargo.toml --locked --release --target "$TARGET"
+          cp "rust/target/$TARGET/release/disk-explorer" "$ASSET"
+          if [ "$TARGET" = x86_64-unknown-linux-musl ]; then
+            test "$("./$ASSET" -version)" = "disk-explorer $GITHUB_REF_NAME"
+          fi
+          sha256sum "$ASSET" > "$ASSET.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: disk-explorer-rust-linux-${{ matrix.goarch }}
+          path: |
+            disk-explorer-rust-linux-${{ matrix.goarch }}
+            disk-explorer-rust-linux-${{ matrix.goarch }}.sha256
+
   release:
     permissions:
       contents: write
-    needs: build
+    needs: [build, build-rust]
+    # build-rust is normally skipped; a failure of either build blocks the release.
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.build-rust.result == 'success' || needs.build-rust.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
