@@ -1,3 +1,4 @@
+mod annotate;
 mod display;
 mod export_ncdu;
 mod export_prom;
@@ -6,6 +7,7 @@ mod scanner;
 mod snapshot;
 mod textsafe;
 mod timeutil;
+mod updater;
 #[cfg(test)]
 mod tests;
 
@@ -525,6 +527,7 @@ fn write_report(cfg: &Config, src: &Source) -> io::Result<PathBuf> {
         growth: &growth,
         since,
         now: 0,
+        annotate: !src.imported,
     };
 
     for i in 1usize.. {
@@ -752,6 +755,7 @@ fn write_outputs(cfg: &Config, src: &Source) -> u8 {
         growth: &growth,
         since,
         now: 0,
+        annotate: !src.imported,
     };
 
     let stdout = io::stdout();
@@ -804,8 +808,23 @@ fn main() -> ExitCode {
         return ExitCode::from(EXIT_OK);
     }
     if cfg.do_update {
-        eprintln!("Erreur : --update n'est pas encore porté dans le prototype Rust");
-        return ExitCode::from(EXIT_FATAL);
+        match updater::latest_release() {
+            Err(e) => {
+                eprintln!("Erreur : impossible de vérifier la dernière version : {}", e);
+                return ExitCode::from(EXIT_FATAL);
+            }
+            Ok(tag) => {
+                if !updater::newer(&tag, VERSION) {
+                    println!("Déjà à jour ({} ; dernière publiée : {})", VERSION, tag);
+                    return ExitCode::from(EXIT_OK);
+                }
+                if let Err(e) = updater::self_update(&tag) {
+                    eprintln!("Erreur de mise à jour : {}", e);
+                    return ExitCode::from(EXIT_FATAL);
+                }
+                return ExitCode::from(EXIT_OK);
+            }
+        }
     }
     if !cfg.targets.is_empty() {
         eprintln!("Erreur : --ssh n'est pas encore porté dans le prototype Rust (priorité analyse locale)");

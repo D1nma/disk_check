@@ -69,6 +69,7 @@ fn test_scan_hardlinks_symlinks_perms() {
         growth: &[],
         since: 0,
         now: 1700000000,
+        annotate: false,
     };
     display::summary(&mut out, &sdata).unwrap();
     assert!(String::from_utf8(out).unwrap().contains("SCAN INCOMPLET"));
@@ -180,4 +181,45 @@ fn test_snapshot_roundtrip_and_growth() {
 
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn test_updater_semver_and_checksum() {
+    use crate::updater;
+    assert!(updater::is_valid_release_tag("v2.3.0"));
+    assert!(updater::is_valid_release_tag("v2.3.0-rc.1"));
+    assert!(!updater::is_valid_release_tag("dev"));
+    assert!(!updater::is_valid_release_tag("v2.3.0/../../etc"));
+    assert!(updater::newer("v2.4.0", "v2.3.0"));
+    assert!(updater::newer("v2.3.0", "v2.3.0-rc.1"));
+    assert!(!updater::newer("v2.3.0", "v2.3.0"));
+    assert!(!updater::newer("v2.3.0", "dev"));
+
+    let root = temp_dir("upd");
+    let f = root.join("bin");
+    fs::write(&f, b"hello").unwrap();
+    // sha256("hello") = 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+    let sums = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  disk-explorer-linux-amd64\n";
+    assert!(updater::verify_checksum(&f, "disk-explorer-linux-amd64", sums).is_ok());
+    assert!(updater::verify_checksum(&f, "other", sums).is_err());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_annotate_rules() {
+    use crate::annotate::Annotator;
+    let mut ann = Annotator::new("/");
+    let a = ann.lookup("/var/log/journal", true).unwrap();
+    assert_eq!(a.label, "journal systemd");
+    assert_eq!(a.cleanup, "journalctl --vacuum-size=500M");
+
+    let a2 = ann.lookup("/var/log/syslog.1", false).unwrap();
+    assert_eq!(a2.label, "log archivé (rotation)");
+
+    let a3 = ann.lookup("/var/lib/docker/buildkit", true).unwrap();
+    assert_eq!(a3.label, "cache de build Docker");
+    assert_eq!(a3.cleanup, "docker builder prune");
+
+    let a4 = ann.lookup("/home/alice/.cache/pip", true).unwrap();
+    assert_eq!(a4.label, "cache pip");
 }

@@ -36,6 +36,7 @@ pub struct SummaryData<'a> {
     pub growth: &'a [Growth],
     pub since: i64, // 0 if none
     pub now: i64,   // 0 means now_unix()
+    pub annotate: bool,
 }
 
 const MAX_LISTED_ERRORS: usize = 10;
@@ -129,16 +130,35 @@ pub fn summary<W: Write>(w: &mut W, d: &SummaryData<'_>) -> io::Result<()> {
         .collect();
     entries.sort_by(|&a, &b| d.tree.node(b).size.cmp(&d.tree.node(a).size));
 
+    let mut ann = if d.annotate { Some(crate::annotate::Annotator::new("/")) } else { None };
+    let mut note_for = |id: NodeId, is_dir: bool| -> String {
+        if let Some(ref mut a) = ann {
+            let p = d.tree.path_bytes(id);
+            if let Ok(ps) = std::str::from_utf8(&p) {
+                if let Some(info) = a.lookup(ps, is_dir) {
+                    let mut s = info.label;
+                    if !info.cleanup.is_empty() {
+                        s.push_str(" → ");
+                        s.push_str(&info.cleanup);
+                    }
+                    return format!("  · {}", textsafe::clean_str(&s));
+                }
+            }
+        }
+        String::new()
+    };
+
     writeln!(w, "TOP SOUS-DOSSIERS :")?;
     for &e in entries.iter().take(d.top_n) {
         let n = d.tree.node(e);
         let name = d.tree.name_bytes(e);
         writeln!(
             w,
-            "  {:>10}  {}/{}",
+            "  {:>10}  {}/{}{}",
             format_size(n.size),
             textsafe::clean_bytes(name),
-            incomplete_mark(n)
+            incomplete_mark(n),
+            note_for(e, true)
         )?;
     }
     if entries.is_empty() {
@@ -157,10 +177,11 @@ pub fn summary<W: Write>(w: &mut W, d: &SummaryData<'_>) -> io::Result<()> {
         let rel = d.tree.rel_path_bytes(root_id, f);
         writeln!(
             w,
-            "  {:>10}  {}{}",
+            "  {:>10}  {}{}{}",
             format_size(n.size),
             textsafe::clean_bytes(&rel),
-            shared
+            shared,
+            note_for(f, false)
         )?;
     }
     if d.top_files.is_empty() {
