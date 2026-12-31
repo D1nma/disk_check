@@ -238,6 +238,25 @@ impl Tree {
         (sz - p).max(0)
     }
 
+    /// True when `id` climbs up to the root. The path of a detached node is
+    /// relative: it must never be handed to the filesystem.
+    pub fn is_attached(&self, id: NodeId) -> bool {
+        let mut cur = id;
+        while !cur.is_none() {
+            if cur == self.root {
+                return true;
+            }
+            cur = self.node(cur).parent;
+        }
+        false
+    }
+
+    /// Look up a descendant of `dir` by its names, outermost first.
+    pub fn descend(&self, dir: NodeId, names: &[Vec<u8>]) -> Option<NodeId> {
+        names.iter().try_fold(dir, |cur, name| {
+            self.children(cur).find(|&c| self.name_bytes(c) == name.as_slice())
+        })
+    }
 
     /// Unlink `id` from its parent and subtract its size/file/dir counts up to the root.
     pub fn remove_node(&mut self, id: NodeId) {
@@ -281,11 +300,26 @@ impl Tree {
         }
     }
 
+    /// Each graft adds an arena and `NodeId` only has 7 bits for it: past the
+    /// limit, ids would wrap around and designate other files.
+    pub fn can_graft(&self) -> bool {
+        self.arenas.len() < 127
+    }
+
     /// Replace `target`'s children and stats with those of `fresh.root`,
     /// grafting `fresh`'s arenas into `self` and propagating deltas up to root.
+    /// The replaced nodes are detached (see `is_attached`).
+    /// The caller checks `can_graft` first.
     pub fn graft_subtree(&mut self, target: NodeId, fresh: Tree) {
         let old = *self.node(target);
         let fr = *fresh.node(fresh.root);
+
+        let mut stale = old.first_child;
+        while !stale.is_none() {
+            let n = self.node_mut(stale);
+            n.parent = NodeId::NONE;
+            stale = n.next_sibling;
+        }
 
         // Merge all arenas of `fresh` into one new arena in `self` (keeps arena_id < 127).
         let new_arena_id = self.arenas.len();

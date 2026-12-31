@@ -205,6 +205,37 @@ fn test_updater_semver_and_checksum() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A release that only carries the Go binary must never replace the Rust one.
+#[test]
+fn updater_never_installs_the_go_asset() {
+    use crate::updater;
+    use sha2::{Digest, Sha256};
+    let root = temp_dir("asset");
+    let rel = root.join("releases/download/v9.9.9");
+    fs::create_dir_all(&rel).unwrap();
+    let sum = |b: &[u8]| -> String { Sha256::digest(b).iter().map(|x| format!("{:02x}", x)).collect() };
+    let go_line = format!("{}  disk-explorer-linux-amd64\n", sum(b"go"));
+    fs::write(rel.join("disk-explorer-linux-amd64"), b"go").unwrap();
+    fs::write(rel.join("SHA256SUMS"), &go_line).unwrap();
+    let base = format!("file://{}", root.display());
+    let dest = root.join("out.tmp");
+    let fetch = || updater::fetch_binary(&base, "v9.9.9", "linux", "amd64", &dest);
+    assert!(fetch().is_err());
+    assert!(!dest.exists());
+
+    let rust_line = format!("{}  disk-explorer-rust-linux-amd64\n", sum(b"rust"));
+    fs::write(rel.join("SHA256SUMS"), format!("{}{}", go_line, rust_line)).unwrap();
+    fs::write(rel.join("disk-explorer-rust-linux-amd64"), b"rust").unwrap();
+    fetch().unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), b"rust");
+
+    // Tampered binary: refused and removed.
+    fs::write(rel.join("disk-explorer-rust-linux-amd64"), b"evil").unwrap();
+    assert!(fetch().is_err());
+    assert!(!dest.exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn test_annotate_rules() {
     use crate::annotate::Annotator;

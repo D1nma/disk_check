@@ -3,7 +3,9 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -95,30 +97,6 @@ pub fn check_enabled() -> bool {
         .unwrap_or(true)
 }
 
-fn current_goos() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "darwin"
-    } else if cfg!(target_os = "linux") {
-        "linux"
-    } else {
-        std::env::consts::OS
-    }
-}
-
-fn current_goarch() -> &'static str {
-    match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "x86" => "386",
-        "aarch64" => "arm64",
-        "arm" => "arm",
-        "loongarch64" => "loong64",
-        "powerpc64" => "ppc64le",
-        "riscv64" => "riscv64",
-        "s390x" => "s390x",
-        other => other,
-    }
-}
-
 pub fn latest_release() -> Result<String, String> {
     let out = Command::new("curl")
         .args([
@@ -185,18 +163,76 @@ pub fn verify_checksum(path: &Path, name: &str, sums: &str) -> Result<(), String
     Ok(())
 }
 
+/// Release asset of the Rust build. `disk-explorer-<os>-<arch>` is the Go
+/// binary: using that name here would replace Rust with Go.
+pub fn asset_name(goos: &str, goarch: &str) -> String {
+    format!("disk-explorer-rust-{}-{}", goos, goarch)
+}
+
+/// Run curl, killing it as soon as `cancel` is set. Only for small stdout
+/// (SHA256SUMS): the pipe is read once curl has exited.
+fn run_curl(args: &[&str], cancel: &AtomicBool) -> Result<Output, String> {
+    let mut child = Command::new("curl")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("curl introuvable ou échec : {}", e))?;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("téléchargement annulé".to_string());
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().map_err(|e| e.to_string()),
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.to_string());
+            }
+        }
+    }
+}
+
 pub fn fetch_binary(base_url: &str, tag: &str, goos: &str, goarch: &str, dest: &Path) -> Result<(), String> {
+    fetch_binary_cancellable(base_url, tag, goos, goarch, dest, &AtomicBool::new(false))
+}
+
+/// `dest` never survives an error or a cancellation.
+fn fetch_binary_cancellable(
+    base_url: &str,
+    tag: &str,
+    goos: &str,
+    goarch: &str,
+    dest: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let res = download_verified(base_url, tag, goos, goarch, dest, cancel);
+    if res.is_err() {
+        let _ = fs::remove_file(dest);
+    }
+    res
+}
+
+fn download_verified(
+    base_url: &str,
+    tag: &str,
+    goos: &str,
+    goarch: &str,
+    dest: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
     if !is_valid_release_tag(tag) {
         return Err(format!("tag de release invalide : {:?}", tag));
     }
-    let asset = format!("disk-explorer-{}-{}", goos, goarch);
+    let asset = asset_name(goos, goarch);
     let sums_url = format!("{}/releases/download/{}/SHA256SUMS", base_url, tag);
     let bin_url = format!("{}/releases/download/{}/{}", base_url, tag, asset);
 
-    let sums_out = Command::new("curl")
-        .args(["-fsSL", "--max-time", "10", "-A", "disk-explorer", &sums_url])
-        .output()
-        .map_err(|e| format!("échec téléchargement SHA256SUMS : {}", e))?;
+    let sums_out = run_curl(&["-fsSL", "--max-time", "10", "-A", "disk-explorer", &sums_url], cancel)?;
     if !sums_out.status.success() {
         return Err(format!(
             "SHA256SUMS introuvable pour {} ({})",
@@ -205,38 +241,32 @@ pub fn fetch_binary(base_url: &str, tag: &str, goos: &str, goarch: &str, dest: &
         ));
     }
     let sums = String::from_utf8_lossy(&sums_out.stdout);
-
-    let bin_status = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--max-time",
-            "120",
-            "-A",
-            "disk-explorer",
-            "-o",
-            dest.to_str().ok_or("chemin destination invalide")?,
-            &bin_url,
-        ])
-        .status()
-        .map_err(|e| format!("échec téléchargement binaire : {}", e))?;
-    if !bin_status.success() {
-        let _ = fs::remove_file(dest);
-        return Err(format!("téléchargement échoué pour {}", bin_url));
+    if !sums.lines().any(|l| l.split_whitespace().nth(1) == Some(asset.as_str())) {
+        return Err(format!("la release {} ne contient pas {}", tag, asset));
     }
 
-    if let Err(e) = verify_checksum(dest, &asset, &sums) {
-        let _ = fs::remove_file(dest);
-        return Err(e);
+    let dest_str = dest.to_str().ok_or("chemin destination invalide")?;
+    let bin_out = run_curl(
+        &["-fsSL", "--max-time", "120", "-A", "disk-explorer", "-o", dest_str, &bin_url],
+        cancel,
+    )?;
+    if !bin_out.status.success() {
+        return Err(format!(
+            "téléchargement échoué pour {} ({})",
+            bin_url,
+            String::from_utf8_lossy(&bin_out.stderr).trim()
+        ));
     }
-    fs::set_permissions(dest, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    Ok(())
+    verify_checksum(dest, &asset, &sums)?;
+    fs::set_permissions(dest, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())
 }
 
 pub fn self_update(tag: &str) -> Result<(), String> {
     let exe: PathBuf = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().ok_or("dossier exécutable introuvable")?;
     let tmp = dir.join(format!("disk-explorer-{}.tmp", std::process::id()));
-    fetch_binary(REPO_URL, tag, current_goos(), current_goarch(), &tmp)?;
+    let (goos, goarch) = current_platform();
+    fetch_binary(&download_base(), tag, goos, goarch, &tmp)?;
     if let Err(e) = fs::rename(&tmp, &exe) {
         let _ = fs::remove_file(&tmp);
         return Err(e.to_string());
@@ -286,7 +316,7 @@ pub fn can_self_update() -> bool {
 }
 
 #[cfg(feature = "test-update-url")]
-fn download_base() -> String {
+pub fn download_base() -> String {
     std::env::var("DISK_EXPLORER_UPDATE_BASE")
         .ok()
         .filter(|s| !s.is_empty())
@@ -294,27 +324,38 @@ fn download_base() -> String {
 }
 
 #[cfg(not(feature = "test-update-url"))]
-fn download_base() -> String {
+pub fn download_base() -> String {
     REPO_URL.to_string()
 }
 
-/// Download and verify the release next to the running executable.
-pub fn prefetch(tag: &str) -> Result<PathBuf, String> {
+pub fn exe_dir() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = exe.parent().ok_or("dossier exécutable introuvable")?;
+    exe.parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "dossier exécutable introuvable".to_string())
+}
+
+/// Download and verify the release into `dir` (the running executable's
+/// directory, so that `install` is a same-filesystem rename).
+pub fn prefetch(base_url: &str, tag: &str, dir: &Path, cancel: &AtomicBool) -> Result<PathBuf, String> {
     let tmp = dir.join(format!(
         "disk-explorer-{}-{}.tmp",
         std::process::id(),
         crate::timeutil::now_unix_nanos()
     ));
     let (goos, goarch) = current_platform();
-    fetch_binary(&download_base(), tag, goos, goarch, &tmp)?;
+    fetch_binary_cancellable(base_url, tag, goos, goarch, &tmp, cancel)?;
     Ok(tmp)
 }
 
+/// Replace `exe` with the downloaded `file`, which is removed on failure.
 pub fn install(file: &Path, exe: &Path) -> Result<(), String> {
-    fs::set_permissions(file, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    fs::rename(file, &exe).map_err(|e| e.to_string())
+    fs::set_permissions(file, fs::Permissions::from_mode(0o755))
+        .and_then(|()| fs::rename(file, exe))
+        .map_err(|e| {
+            let _ = fs::remove_file(file);
+            e.to_string()
+        })
 }
 
 #[cfg(feature = "test-update-url")]

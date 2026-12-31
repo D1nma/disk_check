@@ -4,7 +4,9 @@ pub mod view;
 #[cfg(test)]
 mod tests;
 
-use std::sync::mpsc;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,6 +26,52 @@ enum BgMsg {
     Fill { path: String, text: String },
     UpdateAvailable { tag: String },
     UpdatePrefetched { file: String, err: Option<String> },
+}
+
+/// Background update download. Cancelling kills curl, and the thread then
+/// removes the partial file before ending.
+struct Download {
+    cancel: Arc<AtomicBool>,
+    handle: thread::JoinHandle<()>,
+}
+
+impl Download {
+    fn start(base: String, tag: String, dir: PathBuf, tx: mpsc::Sender<BgMsg>) -> Self {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let handle = thread::spawn(move || {
+            let (file, err) = match crate::updater::prefetch(&base, &tag, &dir, &flag) {
+                Ok(f) => (f.to_string_lossy().into_owned(), None),
+                Err(e) => (String::new(), Some(e)),
+            };
+            let _ = tx.send(BgMsg::UpdatePrefetched { file, err });
+        });
+        Self { cancel, handle }
+    }
+
+    fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Leaving the TUI: unless an install was accepted, no download may keep
+/// running and no downloaded file may stay on disk.
+fn discard_update(m: &Model, rx: &mpsc::Receiver<BgMsg>, dl: Option<Download>) {
+    if let Some(dl) = dl {
+        dl.cancel();
+        let _ = dl.handle.join();
+    }
+    // Finished download whose message was not handled yet.
+    while let Ok(msg) = rx.try_recv() {
+        if let BgMsg::UpdatePrefetched { file, .. } = msg {
+            if !file.is_empty() {
+                let _ = std::fs::remove_file(&file);
+            }
+        }
+    }
+    if m.pending_update.is_empty() && !m.update_file.is_empty() {
+        let _ = std::fs::remove_file(&m.update_file);
+    }
 }
 
 fn run_loop(mut m: Model, rx: mpsc::Receiver<BgMsg>, tx: mpsc::Sender<BgMsg>, updates: bool) -> (u8, String) {
@@ -63,6 +111,7 @@ fn run_loop(mut m: Model, rx: mpsc::Receiver<BgMsg>, tx: mpsc::Sender<BgMsg>, up
         });
     }
 
+    let mut download: Option<Download> = None;
     let mut last_tick = Instant::now();
     loop {
         // Drain background messages
@@ -90,23 +139,16 @@ fn run_loop(mut m: Model, rx: mpsc::Receiver<BgMsg>, tx: mpsc::Sender<BgMsg>, up
                         m.update_state = model::UpdateState::Notice;
                     } else {
                         m.update_state = model::UpdateState::Downloading;
-                        let txp = tx.clone();
-                        thread::spawn(move || {
-                            match crate::updater::prefetch(&tag) {
-                                Ok(file) => {
-                                    let _ = txp.send(BgMsg::UpdatePrefetched {
-                                        file: file.to_string_lossy().into_owned(),
-                                        err: None,
-                                    });
-                                }
-                                Err(e) => {
-                                    let _ = txp.send(BgMsg::UpdatePrefetched {
-                                        file: String::new(),
-                                        err: Some(e),
-                                    });
-                                }
+                        match crate::updater::exe_dir() {
+                            Ok(dir) => {
+                                let base = crate::updater::download_base();
+                                download = Some(Download::start(base, tag, dir, tx.clone()));
                             }
-                        });
+                            Err(e) => {
+                                m.update_state = model::UpdateState::Failed;
+                                m.update_err = e;
+                            }
+                        }
                     }
                 }
                 BgMsg::UpdatePrefetched { file, err } => {
@@ -133,7 +175,8 @@ fn run_loop(mut m: Model, rx: mpsc::Receiver<BgMsg>, tx: mpsc::Sender<BgMsg>, up
                 },
             }
         }
-        if let Some(err) = m.fatal_err {
+        if let Some(err) = m.fatal_err.take() {
+            discard_update(&m, &rx, download);
             drop(raw);
             eprintln!("Erreur : {}", err);
             return (EXIT_FATAL, String::new());
@@ -188,24 +231,24 @@ fn run_loop(mut m: Model, rx: mpsc::Receiver<BgMsg>, tx: mpsc::Sender<BgMsg>, up
         }
 
         match raw.poll_key(Duration::from_millis(50)) {
-            Ok(Some(key)) => match m.handle_key(key) {
-                Action::Quit => break,
-                Action::InstallUpdate => break,
-                Action::StartActivity => {
-                    let _ = raw.draw(&m.view());
+            Ok(Some(key)) => {
+                match m.handle_key(key) {
+                    Action::Quit | Action::InstallUpdate => break,
+                    Action::CopyOsc52(text) => raw.write_osc52(&text),
+                    Action::StartActivity | Action::None => {}
                 }
-                Action::CopyOsc52(text) => {
-                    raw.write_osc52(&text);
-                    let _ = raw.draw(&m.view());
+                if m.update_state == model::UpdateState::Dismissed {
+                    if let Some(dl) = &download {
+                        dl.cancel();
+                    }
                 }
-                Action::None => {
-                    let _ = raw.draw(&m.view());
-                }
-            },
+                let _ = raw.draw(&m.view());
+            }
             Ok(None) => {}
             Err(_) => break,
         }
     }
+    discard_update(&m, &rx, download);
     (EXIT_OK, m.pending_update.clone())
 }
 

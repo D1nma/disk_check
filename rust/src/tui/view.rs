@@ -331,7 +331,8 @@ impl Model {
             ))),
             UpdateState::Failed => lines.push(yellow(&format!(
                 "  Mise à jour {} indisponible : {}",
-                self.update_tag, self.update_err
+                self.update_tag,
+                clean_str(&self.update_err)
             ))),
             UpdateState::Notice => lines.push(yellow(&format!(
                 "  Version {} disponible (binaire non modifiable ici : utilisez votre gestionnaire de paquets ou --update avec les droits) · [i] masquer",

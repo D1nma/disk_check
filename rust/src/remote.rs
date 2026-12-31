@@ -223,7 +223,8 @@ where
             .join("bin")
             .join(&o.version)
     };
-    let path = dir.join(format!("disk-explorer-{}-{}", goos, goarch));
+    // Same cache directory as Go, hence the Rust-specific file name.
+    let path = dir.join(updater::asset_name(goos, goarch));
     if let Ok(meta) = fs::metadata(&path) {
         if meta.is_file() && meta.len() > 0 {
             return Ok(path);
@@ -235,7 +236,7 @@ where
         goos, goarch, o.version
     ));
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-    updater::fetch_binary(&format!("{}/releases/download", updater::REPO_URL), &o.version, goos, goarch, &tmp)
+    updater::fetch_binary(&updater::download_base(), &o.version, goos, goarch, &tmp)
         .map_err(|e| format!("binaire {}/{} : {}", goos, goarch, e))?;
     if let Err(e) = fs::rename(&tmp, &path) {
         let _ = fs::remove_file(&tmp);

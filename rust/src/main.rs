@@ -30,7 +30,12 @@ use scanner::{NodeId, ScanOptions, ScanResult, RECENT_WINDOW_SECS};
 use snapshot::{Snapshot, Store};
 use timeutil::{fmt_datetime_file, now_unix};
 
-pub(crate) const VERSION: &str = "dev";
+/// Release tag injected at build time (see release.yml). "dev" builds never
+/// look for updates.
+pub(crate) const VERSION: &str = match option_env!("DISK_EXPLORER_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => "dev",
+};
 
 pub(crate) const EXIT_OK: u8 = 0;
 pub(crate) const EXIT_FATAL: u8 = 1;
@@ -929,6 +934,10 @@ fn main() -> ExitCode {
         return ExitCode::from(EXIT_OK);
     }
     if cfg.do_update {
+        if !updater::is_valid_release_tag(VERSION) {
+            println!("Version de développement ({}) : mise à jour automatique désactivée", VERSION);
+            return ExitCode::from(EXIT_OK);
+        }
         match updater::latest_release() {
             Err(e) => {
                 eprintln!("Erreur : impossible de vérifier la dernière version : {}", e);

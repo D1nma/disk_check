@@ -392,12 +392,13 @@ impl Model {
             return Action::None;
         }
 
-        // Update keys work while scanning, like Go.
-        if key == Key::Char('u') && self.update_state == UpdateState::Ready {
+        // Update keys work while scanning, like Go, but are plain text in a filter.
+        if key == Key::Char('u') && !self.filter_active && self.update_state == UpdateState::Ready {
             self.pending_update = self.update_file.clone();
             return Action::InstallUpdate;
         }
         if key == Key::Char('i')
+            && !self.filter_active
             && matches!(
                 self.update_state,
                 UpdateState::Downloading | UpdateState::Ready | UpdateState::Notice
@@ -590,24 +591,6 @@ impl Model {
             Key::Char('r') => {
                 self.rescan_current();
             }
-            Key::Char('u') => {
-                if self.update_state == UpdateState::Ready {
-                    self.pending_update = self.update_file.clone();
-                    return Action::InstallUpdate;
-                }
-            }
-            Key::Char('i') => {
-                if matches!(
-                    self.update_state,
-                    UpdateState::Downloading | UpdateState::Ready | UpdateState::Notice
-                ) {
-                    if !self.update_file.is_empty() {
-                        let _ = std::fs::remove_file(&self.update_file);
-                    }
-                    self.update_state = UpdateState::Dismissed;
-                    self.update_file.clear();
-                }
-            }
             _ => {}
         }
         Action::None
@@ -772,7 +755,24 @@ impl Model {
         self.refresh_entries();
     }
 
+    fn attached(&self, id: NodeId) -> bool {
+        self.tree.as_ref().map_or(false, |t| t.is_attached(id))
+    }
+
+    /// Show the root again when the current directory left the tree.
+    fn leave_detached_dir(&mut self) {
+        if self.attached(self.current) {
+            return;
+        }
+        if let Some(root) = self.tree.as_ref().map(|t| t.root) {
+            self.enter_dir(root);
+        }
+    }
+
     pub fn enter_dir(&mut self, dir: NodeId) {
+        if !self.attached(dir) {
+            return;
+        }
         if !self.current.is_none() {
             self.cache.insert(
                 self.current,
@@ -842,7 +842,7 @@ impl Model {
 
     pub fn toggle_mark(&mut self, id: NodeId) {
         let is_root = self.tree.as_ref().map_or(true, |t| t.root == id);
-        if id.is_none() || is_root {
+        if id.is_none() || is_root || !self.attached(id) {
             return;
         }
         if self.marks.remove(&id) {
@@ -855,6 +855,7 @@ impl Model {
         }
     }
 
+    /// Marked nodes not covered by a marked ancestor; never a detached one.
     pub fn marked_roots(&self) -> Vec<NodeId> {
         let Some(tree) = &self.tree else {
             return Vec::new();
@@ -865,15 +866,17 @@ impl Model {
                 continue;
             }
             let mut covered = false;
+            let mut top = id;
             let mut anc = tree.node(id).parent;
             while !anc.is_none() {
                 if self.marks.contains(&anc) {
                     covered = true;
                     break;
                 }
+                top = anc;
                 anc = tree.node(anc).parent;
             }
-            if !covered {
+            if !covered && top == tree.root {
                 out.push(id);
             }
         }
@@ -1001,7 +1004,7 @@ impl Model {
         let Some(tree) = &self.tree else { return };
         let filtered: Vec<NodeId> = nodes
             .into_iter()
-            .filter(|&id| !id.is_none() && id != tree.root)
+            .filter(|&id| id != tree.root && tree.is_attached(id))
             .collect();
         if filtered.is_empty() {
             return;
@@ -1028,7 +1031,11 @@ impl Model {
         let mut errs: Vec<String> = Vec::new();
         for id in nodes {
             let (path_bytes, is_dir) = match &self.tree {
-                Some(t) => (t.path_bytes(id), t.node(id).is_dir()),
+                Some(t) if id != t.root && t.is_attached(id) => (t.path_bytes(id), t.node(id).is_dir()),
+                Some(_) => {
+                    errs.push("élément hors de l'arbre analysé, suppression refusée".to_string());
+                    continue;
+                }
                 None => continue,
             };
             let p = Path::new(std::ffi::OsStr::from_bytes(&path_bytes));
@@ -1042,8 +1049,6 @@ impl Model {
                     if let Some(t) = &mut self.tree {
                         t.remove_node(id);
                     }
-                    self.marks.remove(&id);
-                    self.mark_order.retain(|&x| x != id);
                     removed += 1;
                 }
                 Err(e) => {
@@ -1051,8 +1056,15 @@ impl Model {
                 }
             }
         }
+        // Marks of the deleted nodes and of all their descendants.
+        if let Some(t) = &self.tree {
+            self.marks.retain(|&id| t.is_attached(id));
+        }
+        self.mark_order.retain(|id| self.marks.contains(id));
         self.top_files_cache = None;
+        self.leave_detached_dir();
         self.refresh_entries();
+        self.clamp_overlay();
         self.refresh_disk_info();
         if errs.is_empty() {
             self.set_status(&format!("{} élément(s) supprimé(s)", removed), false);
@@ -1064,6 +1076,43 @@ impl Model {
         }
     }
 
+    /// Marks strictly below the current directory, with their names from it.
+    fn marks_below_current(&self) -> HashMap<NodeId, Vec<Vec<u8>>> {
+        let mut out = HashMap::new();
+        let Some(tree) = &self.tree else { return out };
+        for &id in &self.mark_order {
+            let mut names = Vec::new();
+            let mut cur = id;
+            while !cur.is_none() && cur != self.current {
+                names.push(tree.name_bytes(cur).to_vec());
+                cur = tree.node(cur).parent;
+            }
+            if cur == self.current && !names.is_empty() {
+                names.reverse();
+                out.insert(id, names);
+            }
+        }
+        out
+    }
+
+    /// After a rescan, move marks to the fresh nodes. A mark whose path is
+    /// gone, or changed between file and directory, is dropped.
+    fn remap_marks(&mut self, below: HashMap<NodeId, Vec<Vec<u8>>>) {
+        let Some(tree) = &self.tree else { return };
+        let current = self.current;
+        self.mark_order.retain_mut(|id| match below.get(id) {
+            None => true,
+            Some(names) => match tree.descend(current, names) {
+                Some(new) if tree.node(new).is_dir() == tree.node(*id).is_dir() => {
+                    *id = new;
+                    true
+                }
+                _ => false,
+            },
+        });
+        self.marks = self.mark_order.iter().copied().collect();
+    }
+
     pub fn rescan_current(&mut self) {
         if self.imported {
             self.set_status("Rescan indisponible sur un arbre distant/importé", true);
@@ -1072,16 +1121,27 @@ impl Model {
         if self.current.is_none() {
             return;
         }
+        if !self.attached(self.current) {
+            self.leave_detached_dir();
+            self.set_status("Dossier hors de l'arbre analysé : retour à la racine", true);
+            return;
+        }
         let path_bytes = match &self.tree {
-            Some(t) => t.path_bytes(self.current),
+            Some(t) if t.can_graft() => t.path_bytes(self.current),
+            Some(_) => {
+                self.set_status("Trop de rescans dans cette session : relancez disk-explorer", true);
+                return;
+            }
             None => return,
         };
         self.rescanning = true;
         match scanner::scan(&path_bytes, &self.scan_opts) {
             Ok(fresh) => {
+                let below = self.marks_below_current();
                 if let Some(tree) = &mut self.tree {
                     tree.graft_subtree(self.current, fresh.tree);
                 }
+                self.remap_marks(below);
                 self.top_files_cache = None;
                 self.refresh_entries();
                 self.refresh_disk_info();
@@ -1133,7 +1193,8 @@ impl Model {
     }
 
     pub fn set_status(&mut self, msg: &str, is_err: bool) {
-        self.status = msg.to_string();
+        // Messages embed file names and system errors: untrusted.
+        self.status = clean_str(msg).into_owned();
         self.status_err = is_err;
     }
 }

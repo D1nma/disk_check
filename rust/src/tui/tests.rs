@@ -281,6 +281,270 @@ fn tui_activity_opens_and_imported_refuses() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// Select the entry called `name` in the current list.
+fn select(m: &mut Model, name: &str) {
+    let t = m.tree.as_ref().unwrap();
+    let pos = m.entries.iter().position(|&id| t.name_bytes(id) == name.as_bytes());
+    m.selected = pos.unwrap_or_else(|| panic!("{} absent de la liste", name));
+}
+
+fn keys(m: &mut Model, s: &str) {
+    for c in s.chars() {
+        m.handle_key(Key::Char(c));
+    }
+}
+
+fn tree_with_dir_a(tag: &str) -> PathBuf {
+    let d = temp_dir(tag);
+    fs::create_dir_all(d.join("dir_a/deep")).unwrap();
+    fs::write(d.join("dir_a/inside.bin"), vec![0u8; 16384]).unwrap();
+    fs::write(d.join("dir_a/deep/x.bin"), vec![0u8; 4096]).unwrap();
+    fs::write(d.join("keep.bin"), vec![0u8; 4096]).unwrap();
+    d
+}
+
+#[test]
+fn tui_delete_dir_drops_marks_of_descendants() {
+    let d = tree_with_dir_a("scen_a");
+    let mut m = scanned_model(&d, false, None);
+    select(&mut m, "keep.bin");
+    keys(&mut m, " ");
+    let keep = m.entries[m.selected];
+    select(&mut m, "dir_a");
+    m.handle_key(Key::Enter);
+    select(&mut m, "inside.bin");
+    keys(&mut m, " ");
+    select(&mut m, "deep");
+    m.handle_key(Key::Enter);
+    select(&mut m, "x.bin");
+    keys(&mut m, " ");
+    m.handle_key(Key::Backspace);
+    m.handle_key(Key::Backspace);
+    select(&mut m, "dir_a");
+    keys(&mut m, "do");
+    assert!(!d.join("dir_a").exists());
+
+    let plan = m.plan_text(1_700_000_000);
+    assert!(!plan.contains("inside.bin") && !plan.contains("x.bin"), "{}", plan);
+    assert_eq!(m.mark_order, vec![keep]);
+    assert_eq!(m.marks.len(), 1);
+    // [m] [D] only targets what is left inside the scanned tree.
+    keys(&mut m, "mD");
+    assert_eq!(m.confirm.as_ref().unwrap().nodes, vec![keep]);
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn tui_delete_current_dir_returns_to_root() {
+    // The current directory is the deleted one, then a descendant of it.
+    for sub in [&["dir_a"][..], &["dir_a", "deep"][..]] {
+        let d = tree_with_dir_a("scen_b");
+        let mut m = scanned_model(&d, false, None);
+        select(&mut m, "dir_a");
+        keys(&mut m, " ");
+        for name in sub {
+            select(&mut m, name);
+            m.handle_key(Key::Enter);
+        }
+        keys(&mut m, "mDo");
+        assert!(!d.join("dir_a").exists());
+        assert_eq!(m.current, m.tree.as_ref().unwrap().root);
+        assert_eq!(m.path, d.to_string_lossy());
+        assert_eq!(m.entries.len(), 1);
+        m.handle_key(Key::Esc);
+        keys(&mut m, "r");
+        assert!(!m.status_err, "{}", m.status);
+        assert_eq!(m.path, d.to_string_lossy());
+        let _ = fs::remove_dir_all(&d);
+    }
+}
+
+#[test]
+fn tui_detached_node_is_refused_everywhere() {
+    let d = tree_with_dir_a("detached");
+    let mut m = scanned_model(&d, false, None);
+    select(&mut m, "dir_a");
+    let dir_a = m.entries[m.selected];
+    let inside = {
+        let t = m.tree.as_ref().unwrap();
+        let id = t.children(dir_a).find(|&c| t.name_bytes(c) == b"inside.bin");
+        id.unwrap()
+    };
+    // Detach without touching the disk: the path of `inside` is now relative.
+    m.tree.as_mut().unwrap().remove_node(dir_a);
+    m.refresh_entries();
+    let root = m.current;
+
+    m.apply_delete(vec![inside]);
+    assert!(m.status_err);
+    assert!(m.status.contains("hors de l'arbre"), "{}", m.status);
+    assert!(d.join("dir_a/inside.bin").exists());
+
+    m.request_delete(vec![inside]);
+    assert!(m.confirm.is_none());
+    m.marks.insert(inside);
+    m.mark_order.push(inside);
+    assert!(m.marked_roots().is_empty());
+    assert!(!m.plan_text(1_700_000_000).contains("rm -"));
+    m.enter_dir(dir_a);
+    assert_eq!(m.current, root);
+    m.reveal(inside);
+    assert_eq!(m.current, root);
+
+    // A rescan from a detached directory never reads the launch directory.
+    m.current = dir_a;
+    m.rescan_current();
+    assert!(m.status_err);
+    assert_eq!(m.current, root);
+    assert_eq!(m.path, d.to_string_lossy());
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn tui_rescan_keeps_marks_on_live_nodes() {
+    let d = tree_with_dir_a("remap");
+    let mut m = scanned_model(&d, false, None);
+    select(&mut m, "dir_a");
+    m.handle_key(Key::Enter);
+    for name in ["inside.bin", "deep"] {
+        select(&mut m, name);
+        keys(&mut m, " ");
+    }
+    m.handle_key(Key::Backspace);
+    fs::remove_dir_all(d.join("dir_a/deep")).unwrap();
+    keys(&mut m, "r");
+    // inside.bin still exists: its mark follows it. deep is gone: mark dropped.
+    assert_eq!(m.marked_roots().len(), 1);
+    keys(&mut m, "mDo");
+    assert!(!d.join("dir_a/inside.bin").exists());
+    m.handle_key(Key::Esc);
+    select(&mut m, "dir_a");
+    m.handle_key(Key::Enter);
+    assert!(m.entries.is_empty(), "le fichier supprimé reste affiché");
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn tui_rescan_stops_before_node_ids_overflow() {
+    let d = tree_with_dir_a("arenas");
+    let mut m = scanned_model(&d, false, None);
+    let mut refused = false;
+    for _ in 0..130 {
+        keys(&mut m, "r");
+        refused |= m.status_err;
+    }
+    assert!(refused);
+    assert!(m.tree.as_ref().unwrap().arenas.len() <= 127);
+    assert_eq!(m.entries.len(), 2);
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn tui_update_keys_are_text_while_filtering() {
+    let d = temp_dir("filter_keys");
+    fs::write(d.join("ubuntu.iso"), vec![0u8; 4096]).unwrap();
+    let mut m = scanned_model(&d, false, None);
+    let file = d.join("prefetched.tmp");
+    fs::write(&file, b"bin").unwrap();
+    m.update_state = UpdateState::Ready;
+    m.update_file = file.to_string_lossy().into_owned();
+    keys(&mut m, "/");
+    assert_eq!(m.handle_key(Key::Char('u')), crate::tui::model::Action::None);
+    assert_eq!(m.handle_key(Key::Char('i')), crate::tui::model::Action::None);
+    assert_eq!(m.filter, "ui");
+    assert_eq!(m.update_state, UpdateState::Ready);
+    assert!(m.pending_update.is_empty());
+    assert!(file.exists());
+    // Once the filter is validated, the keys act again.
+    m.handle_key(Key::Enter);
+    assert_eq!(m.handle_key(Key::Char('u')), crate::tui::model::Action::InstallUpdate);
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn tui_status_neutralises_file_names() {
+    let d = temp_dir("status");
+    let mut m = scanned_model(&d, false, None);
+    m.set_status("a\x1b]52;c;eA==\x07\u{202e}b", true);
+    assert_eq!(m.status, "a?]52;c;eA==??b");
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn update_file_removed_on_exit_without_install() {
+    let d = temp_dir("discard");
+    let mut m = scanned_model(&d, false, None);
+    let ready = d.join("ready.tmp");
+    let unread = d.join("unread.tmp");
+    fs::write(&ready, b"x").unwrap();
+    fs::write(&unread, b"x").unwrap();
+    m.update_state = UpdateState::Ready;
+    m.update_file = ready.to_string_lossy().into_owned();
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Download finished but the loop never handled its message.
+    let file = unread.to_string_lossy().into_owned();
+    assert!(tx.send(super::BgMsg::UpdatePrefetched { file, err: None }).is_ok());
+    super::discard_update(&m, &rx, None);
+    assert!(!ready.exists());
+    assert!(!unread.exists());
+
+    // Accepted update: the file must survive until the install.
+    fs::write(&ready, b"x").unwrap();
+    m.pending_update = m.update_file.clone();
+    super::discard_update(&m, &rx, None);
+    assert!(ready.exists());
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn update_file_removed_when_install_fails() {
+    let d = temp_dir("install");
+    let file = d.join("new.tmp");
+    fs::write(&file, b"x").unwrap();
+    assert!(crate::updater::install(&file, &d.join("missing/exe")).is_err());
+    assert!(!file.exists());
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn update_download_is_killed_on_exit() {
+    use std::io::{Read, Write};
+    let d = temp_dir("kill");
+    let m = scanned_model(&d, false, None);
+    let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", srv.local_addr().unwrap());
+    let (started_tx, started) = std::sync::mpsc::channel();
+    let (closed_tx, closed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        let (goos, goarch) = crate::updater::current_platform();
+        let sums: String = ["", "rust-"]
+            .iter()
+            .map(|p| format!("{}  disk-explorer-{}{}-{}\n", "0".repeat(64), p, goos, goarch))
+            .collect();
+        let (mut c, _) = srv.accept().unwrap();
+        let _ = c.read(&mut buf);
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", sums.len());
+        let _ = c.write_all(head.as_bytes());
+        let _ = c.write_all(sums.as_bytes());
+        drop(c);
+        // Binary: send a few bytes, then stall until curl goes away.
+        let (mut c, _) = srv.accept().unwrap();
+        let _ = c.read(&mut buf);
+        let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\npartial");
+        let _ = started_tx.send(());
+        let _ = c.read(&mut buf);
+        let _ = closed_tx.send(());
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    let dl = super::Download::start(base, "v9.9.9".into(), d.clone(), tx);
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    super::discard_update(&m, &rx, Some(dl));
+    assert!(closed.recv_timeout(Duration::from_secs(2)).is_ok(), "curl tourne encore");
+    assert_eq!(fs::read_dir(&d).unwrap().count(), 0);
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn tui_update_ready_install_and_dismiss() {
     let d = temp_dir("upd");
