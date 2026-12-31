@@ -127,7 +127,8 @@ fn append_info(b: &mut Vec<u8>, tree: &Tree, id: NodeId, is_root: bool, last_dev
 
 #[derive(Debug)]
 pub enum NcduError {
-    Truncated(String),
+    TruncatedEmpty,
+    TruncatedAt(u64),
     UnsupportedVersion(String),
     Format(String),
     Io(io::Error),
@@ -136,7 +137,8 @@ pub enum NcduError {
 impl std::fmt::Display for NcduError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            NcduError::Truncated(m) => write!(f, "import ncdu : export ncdu tronqué : {}", m),
+            NcduError::TruncatedEmpty => write!(f, "import ncdu : export ncdu tronqué : entrée vide"),
+            NcduError::TruncatedAt(off) => write!(f, "import ncdu : export ncdu tronqué (fin des données à l'octet {})", off),
             NcduError::UnsupportedVersion(m) => {
                 write!(f, "import ncdu : version de format ncdu non prise en charge : {}", m)
             }
@@ -149,15 +151,18 @@ impl std::fmt::Display for NcduError {
 struct JsonScanner<R: Read> {
     r: BufReader<R>,
     peeked: Option<u8>,
+    pos: u64,
+    last_complete_pos: u64,
 }
 
 impl<R: Read> JsonScanner<R> {
     fn new(r: BufReader<R>) -> Self {
-        Self { r, peeked: None }
+        Self { r, peeked: None, pos: 0, last_complete_pos: 0 }
     }
 
     fn next_byte(&mut self) -> Result<Option<u8>, NcduError> {
         if let Some(b) = self.peeked.take() {
+            self.pos += 1;
             return Ok(Some(b));
         }
         let buf = self.r.fill_buf().map_err(NcduError::Io)?;
@@ -166,6 +171,7 @@ impl<R: Read> JsonScanner<R> {
         }
         let b = buf[0];
         self.r.consume(1);
+        self.pos += 1;
         Ok(Some(b))
     }
 
@@ -173,9 +179,24 @@ impl<R: Read> JsonScanner<R> {
         if self.peeked.is_some() {
             return Ok(self.peeked);
         }
-        let b = self.next_byte()?;
-        self.peeked = b;
-        Ok(b)
+        let buf = self.r.fill_buf().map_err(NcduError::Io)?;
+        if buf.is_empty() {
+            return Ok(None);
+        }
+        let b = buf[0];
+        self.r.consume(1);
+        self.peeked = Some(b);
+        Ok(Some(b))
+    }
+
+    #[inline]
+    fn mark_complete(&mut self) {
+        self.last_complete_pos = self.pos;
+    }
+
+    #[inline]
+    fn eof_err(&self) -> NcduError {
+        NcduError::TruncatedAt(self.last_complete_pos)
     }
 
     fn skip_ws(&mut self) -> Result<Option<u8>, NcduError> {
@@ -199,7 +220,7 @@ impl<R: Read> JsonScanner<R> {
                 "attendu '{}' ({}), reçu '{}'",
                 expected as char, what, b as char
             ))),
-            None => Err(NcduError::Truncated(format!("fin inattendue ({})", what))),
+            None => Err(self.eof_err()),
         }
     }
 
@@ -209,7 +230,7 @@ impl<R: Read> JsonScanner<R> {
         loop {
             let b = self
                 .next_byte()?
-                .ok_or_else(|| NcduError::Truncated("chaîne non terminée".to_string()))?;
+                .ok_or_else(|| self.eof_err())?;
             if b == b'"' {
                 return Ok(out);
             }
@@ -219,7 +240,7 @@ impl<R: Read> JsonScanner<R> {
             if b == b'\\' {
                 let esc = self
                     .next_byte()?
-                    .ok_or_else(|| NcduError::Truncated("échappement incomplet".to_string()))?;
+                    .ok_or_else(|| self.eof_err())?;
                 match esc {
                     b'"' => out.push('"'),
                     b'\\' => out.push('\\'),
@@ -274,7 +295,7 @@ impl<R: Read> JsonScanner<R> {
                 for _ in 1..need {
                     let nb = self
                         .next_byte()?
-                        .ok_or_else(|| NcduError::Truncated("UTF-8 tronqué".to_string()))?;
+                        .ok_or_else(|| self.eof_err())?;
                     bytes.push(nb);
                 }
                 match std::str::from_utf8(&bytes) {
@@ -290,7 +311,7 @@ impl<R: Read> JsonScanner<R> {
         for _ in 0..4 {
             let b = self
                 .next_byte()?
-                .ok_or_else(|| NcduError::Truncated("séquence \\u tronquée".to_string()))?;
+                .ok_or_else(|| self.eof_err())?;
             let d = match b {
                 b'0'..=b'9' => (b - b'0') as u16,
                 b'a'..=b'f' => (b - b'a' + 10) as u16,
@@ -306,7 +327,7 @@ impl<R: Read> JsonScanner<R> {
         let mut s = String::new();
         let first = self
             .skip_ws()?
-            .ok_or_else(|| NcduError::Truncated("nombre attendu".to_string()))?;
+            .ok_or_else(|| self.eof_err())?;
         if !(first == b'-' || first.is_ascii_digit()) {
             return Err(NcduError::Format(format!(
                 "nombre attendu, reçu '{}'",
@@ -341,7 +362,7 @@ impl<R: Read> JsonScanner<R> {
                 Ok(false)
             }
             Some(b) => Err(NcduError::Format(format!("booléen attendu, reçu '{}'", b as char))),
-            None => Err(NcduError::Truncated("booléen attendu".to_string())),
+            None => Err(self.eof_err()),
         }
     }
 
@@ -350,7 +371,7 @@ impl<R: Read> JsonScanner<R> {
             match self.next_byte()? {
                 Some(b) if b == eb => {}
                 Some(_) => return Err(NcduError::Format("littéral JSON invalide".to_string())),
-                None => return Err(NcduError::Truncated("littéral JSON tronqué".to_string())),
+                None => return Err(self.eof_err()),
             }
         }
         Ok(())
@@ -386,7 +407,7 @@ impl<R: Read> JsonScanner<R> {
                             return Ok(());
                         }
                         Some(_) => return Err(NcduError::Format("tableau mal formé".to_string())),
-                        None => return Err(NcduError::Truncated("tableau non fermé".to_string())),
+                        None => return Err(self.eof_err()),
                     }
                 }
             }
@@ -409,12 +430,12 @@ impl<R: Read> JsonScanner<R> {
                             return Ok(());
                         }
                         Some(_) => return Err(NcduError::Format("objet mal formé".to_string())),
-                        None => return Err(NcduError::Truncated("objet non fermé".to_string())),
+                        None => return Err(self.eof_err()),
                     }
                 }
             }
             Some(b) => Err(NcduError::Format(format!("valeur JSON invalide '{}'", b as char))),
-            None => Err(NcduError::Truncated("valeur JSON attendue".to_string())),
+            None => Err(self.eof_err()),
         }
     }
 
@@ -553,7 +574,7 @@ fn read_info_obj<R: Read>(sc: &mut JsonScanner<R>) -> Result<RawInfo, NcduError>
                 return Ok(info);
             }
             Some(_) => return Err(NcduError::Format("objet d'entrée mal formé".to_string())),
-            None => return Err(NcduError::Truncated("objet d'entrée tronqué".to_string())),
+            None => return Err(sc.eof_err()),
         }
     }
 }
@@ -641,7 +662,7 @@ fn read_meta_obj<R: Read>(sc: &mut JsonScanner<R>) -> Result<Meta, NcduError> {
                 return Ok(meta);
             }
             Some(_) => return Err(NcduError::Format("métadonnées mal formées".to_string())),
-            None => return Err(NcduError::Truncated("métadonnées tronquées".to_string())),
+            None => return Err(sc.eof_err()),
         }
     }
 }
@@ -651,7 +672,7 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
     {
         let head = br.fill_buf().map_err(NcduError::Io)?;
         if head.is_empty() {
-            return Err(NcduError::Truncated("entrée vide".to_string()));
+            return Err(NcduError::TruncatedEmpty);
         }
         if head.starts_with(NCDU_BINARY_MAGIC) {
             return Err(NcduError::Format(
@@ -665,9 +686,10 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
 
     let mut sc = JsonScanner::new(br);
     match sc.skip_ws()? {
-        None => return Err(NcduError::Truncated("entrée vide".to_string())),
+        None => return Err(NcduError::TruncatedEmpty),
         Some(b'[') => {
             sc.next_byte()?;
+            sc.mark_complete();
         }
         Some(_) => {
             return Err(NcduError::Format(
@@ -677,6 +699,7 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
     }
 
     let major = sc.read_i64("version majeure")?;
+    sc.mark_complete();
     if major != NCDU_MAJOR {
         return Err(NcduError::UnsupportedVersion(format!(
             "version majeure {} (seule la version {} est lue)",
@@ -685,8 +708,10 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
     }
     sc.expect_byte(b',', "version mineure")?;
     let _minor = sc.read_i64("version mineure")?;
+    sc.mark_complete();
     sc.expect_byte(b',', "objet de métadonnées")?;
     let meta = read_meta_obj(&mut sc)?;
+    sc.mark_complete();
     sc.expect_byte(b',', "répertoire racine")?;
 
     let mut arena = WorkerArena::new();
@@ -700,9 +725,10 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
         }
         Some(b'{') => false,
         Some(_) => return Err(NcduError::Format("répertoire racine attendu".to_string())),
-        None => return Err(NcduError::Truncated("répertoire racine tronqué".to_string())),
+        None => return Err(sc.eof_err()),
     };
     let root_info = read_info_obj(&mut sc)?;
+    sc.mark_complete();
     root_info.check(true)?;
     let root_id = arena.alloc_node(
         0,
@@ -737,6 +763,7 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
             match sc.skip_ws()? {
                 Some(b']') => {
                     sc.next_byte()?;
+                    sc.mark_complete();
                     let frame = stack.pop().unwrap();
                     arena.nodes[frame.node.idx()].first_child = frame.first_child;
                     aggregate_dir_in_arena(&mut arena, frame.node);
@@ -750,9 +777,10 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
                         }
                         Some(b'{') => false,
                         Some(_) => return Err(NcduError::Format("entrée attendue".to_string())),
-                        None => return Err(NcduError::Truncated("entrée tronquée".to_string())),
+                        None => return Err(sc.eof_err()),
                     };
                     let info = read_info_obj(&mut sc)?;
+                    sc.mark_complete();
                     info.check(false)?;
                     if info.excluded {
                         if is_dir {
@@ -773,9 +801,7 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
                                         ))
                                     }
                                     None => {
-                                        return Err(NcduError::Truncated(
-                                            "dossier exclu tronqué".to_string(),
-                                        ))
+                                        return Err(sc.eof_err())
                                     }
                                 }
                             }
@@ -823,7 +849,7 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
                     }
                 }
                 Some(_) => return Err(NcduError::Format("séparateur attendu dans un dossier".to_string())),
-                None => return Err(NcduError::Truncated("dossier non fermé".to_string())),
+                None => return Err(sc.eof_err()),
             }
         }
     }
@@ -839,7 +865,7 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
                 break;
             }
             Some(_) => return Err(NcduError::Format("fin de tableau attendue".to_string())),
-            None => return Err(NcduError::Truncated("export non fermé".to_string())),
+            None => return Err(sc.eof_err()),
         }
     }
 

@@ -84,8 +84,8 @@ fn test_scan_hardlinks_symlinks_perms() {
 
 #[test]
 fn test_ncdu_error_cases() {
-    assert!(matches!(export_ncdu::read_ncdu(&b""[..]), Err(NcduError::Truncated(_))));
-    assert!(matches!(export_ncdu::read_ncdu(&b"[1,2,{\"progname\":\"x\"},[{\"name\":\"/\""[..]), Err(NcduError::Truncated(_))));
+    assert!(matches!(export_ncdu::read_ncdu(&b""[..]), Err(NcduError::TruncatedEmpty)));
+    assert!(matches!(export_ncdu::read_ncdu(&b"[1,2,{\"progname\":\"x\"},[{\"name\":\"/\""[..]), Err(NcduError::TruncatedAt(_))));
     assert!(matches!(export_ncdu::read_ncdu(&b"\xbfncduEX1abc"[..]), Err(NcduError::Format(_))));
     assert!(matches!(export_ncdu::read_ncdu(&b"[2,0,{},[{\"name\":\"/\"}]]"[..]), Err(NcduError::UnsupportedVersion(_))));
     assert!(matches!(export_ncdu::read_ncdu(&b"[1,2,{},[{\"name\":\"/\"}]] extra"[..]), Err(NcduError::Format(_))));
