@@ -1,6 +1,6 @@
 # Moving Go installations to Rust
 
-Linux amd64 and arm64 only. Every other platform, and the binaries sent to
+Starting with v2.5.0, updating moves existing Go installations to Rust. v2.4.0 is already a bridge. Linux amd64 and arm64 only. Every other platform, and the binaries sent to
 remote hosts by the Go version, stay on Go.
 
 ## What users see
@@ -52,8 +52,8 @@ To try Rust again: remove `disk-explorer.go-hold`, then `disk-explorer --update`
 
 ## Publishing
 
-Two repository variables (Settings → Secrets and variables → Actions), both off
-by default:
+Two repository variables (Settings → Secrets and variables → Actions). Both are
+off when unset and are enabled for v2.5.0 and later releases:
 
 | `PUBLISH_RUST` | `RUST_SWITCH` | Release |
 |---|---|---|
