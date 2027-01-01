@@ -15,6 +15,12 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
 
 #[test]
 fn test_scan_hardlinks_symlinks_perms() {
+    // Root ignores mode 0o000: the unreadable-dir assertions below cannot
+    // hold (error_count stays 0). Skip instead of failing in root containers.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("test ignoré : exécuté en root, un dossier 0o000 reste lisible");
+        return;
+    }
     let root = temp_dir("basic");
     fs::create_dir_all(root.join("sub")).unwrap();
     fs::write(root.join("a.bin"), vec![b'x'; 8192]).unwrap();
@@ -133,6 +139,20 @@ fn test_ncdu_error_cases() {
     ));
     assert!(matches!(
         export_ncdu::read_ncdu(&b"[1,2,{},[{\"name\":\"/\"}]] extra"[..]),
+        Err(NcduError::Format(_))
+    ));
+}
+
+#[test]
+fn test_ncdu_deep_nesting_rejected() {
+    // Unknown metadata values go through the recursive skipper: a crafted
+    // export must be rejected, not overflow the stack.
+    let mut s = String::from("[1,2,{\"x\":");
+    s.push_str(&"[".repeat(5000));
+    s.push_str(&"]".repeat(5000));
+    s.push_str("},{\"name\":\"/\"}]");
+    assert!(matches!(
+        export_ncdu::read_ncdu(s.as_bytes()),
         Err(NcduError::Format(_))
     ));
 }

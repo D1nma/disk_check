@@ -27,8 +27,10 @@ impl NodeId {
 
     #[inline(always)]
     pub fn new(arena: usize, idx: usize) -> Self {
-        debug_assert!(arena < 127);
-        debug_assert!(idx < (1 << 25));
+        // Real asserts, not debug_assert: past these limits the packed id
+        // would silently designate another node (release builds included).
+        assert!(arena < 127, "arena id overflow: {arena}");
+        assert!(idx < (1 << 25), "node index overflow in arena: {idx}");
         NodeId(((arena as u32) << 25) | (idx as u32))
     }
 
