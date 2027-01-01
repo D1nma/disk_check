@@ -13,7 +13,6 @@ import os
 import platform
 import subprocess
 import sys
-import urllib.request
 
 ACCEPT = ", ".join([
     "application/vnd.oci.image.index.v1+json",
@@ -25,8 +24,11 @@ ARCH = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
 
 
 def get(url, headers=None):
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers or {}), timeout=60) as r:
-        return r.read()
+    # curl does not forward the Authorization header to the storage host
+    # a blob download redirects to. urllib does, and that host answers 400.
+    args = ["curl", "-fsSL", "--retry", "3", "--max-time", "300", "--config", "-", url]
+    config = "".join("header = " + json.dumps(f"{k}: {v}") + "\n" for k, v in (headers or {}).items())
+    return subprocess.run(args, input=config.encode(), stdout=subprocess.PIPE, check=True).stdout
 
 
 def main():
