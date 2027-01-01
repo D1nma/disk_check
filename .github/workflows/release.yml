@@ -89,10 +89,67 @@ jobs:
             disk-explorer-${{ matrix.goos }}-${{ matrix.goarch }}
             disk-explorer-${{ matrix.goos }}-${{ matrix.goarch }}.sha256
 
+  # Rust build, published NEXT TO the Go binaries under distinct names
+  # (disk-explorer-rust-*), the only names the Rust updater downloads.
+  # Off until the repository variable PUBLISH_RUST is set to "true": Go stays
+  # the published version. Never enable the test-update-url feature here.
+  build-rust:
+    if: vars.PUBLISH_RUST == 'true'
+    strategy:
+      matrix:
+        # The musl names carry no suffix: already installed updaters use them.
+        include:
+          - target: x86_64-unknown-linux-gnu
+            asset: disk-explorer-rust-linux-amd64-gnu
+            runner: ubuntu-latest
+          - target: x86_64-unknown-linux-musl
+            asset: disk-explorer-rust-linux-amd64
+            runner: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            asset: disk-explorer-rust-linux-arm64-gnu
+            runner: ubuntu-24.04-arm
+          - target: aarch64-unknown-linux-musl
+            asset: disk-explorer-rust-linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Test
+        run: cargo test --manifest-path rust/Cargo.toml --locked
+
+      - name: Build binary
+        env:
+          TARGET: ${{ matrix.target }}
+          ASSET: ${{ matrix.asset }}
+        run: |
+          # Same grammar as updater::is_valid_release_tag: any other tag would
+          # build a binary that never updates.
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.]+)?$ ]] || exit 1
+          export DISK_EXPLORER_VERSION="$GITHUB_REF_NAME"
+          rustup target add "$TARGET"
+          # Fails if a musl binary is not static or a glibc one needs more than
+          # updater::MIN_GLIBC.
+          bash scripts/build-rust-release.sh "$TARGET" "$ASSET"
+          test "$("./$ASSET" -version)" = "disk-explorer $GITHUB_REF_NAME"
+          sha256sum "$ASSET" > "$ASSET.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.asset }}
+          path: |
+            ${{ matrix.asset }}
+            ${{ matrix.asset }}.sha256
+
   release:
     permissions:
       contents: write
-    needs: build
+    needs: [build, build-rust]
+    # build-rust is normally skipped; a failure of either build blocks the release.
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.build-rust.result == 'success' || needs.build-rust.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -103,11 +160,15 @@ jobs:
           path: dist/
           merge-multiple: true
 
+      # RUST_SWITCH (repository variable, off by default) moves the Linux
+      # amd64/arm64 Go installations to Rust: docs/rust-migration.md. The
+      # script fails, and nothing is published, if PUBLISH_RUST is off or a
+      # binary is missing.
       - name: Build SHA256SUMS
-        working-directory: dist
-        run: |
-          cat *.sha256 > SHA256SUMS
-          rm *.sha256
+        env:
+          PUBLISH_RUST: ${{ vars.PUBLISH_RUST }}
+          RUST_SWITCH: ${{ vars.RUST_SWITCH }}
+        run: bash scripts/release-sums.sh dist "$GITHUB_REF_NAME"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2

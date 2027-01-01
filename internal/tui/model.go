@@ -40,12 +40,16 @@ type diskInfoMsg struct {
 	Avail int64
 }
 
-type updateAvailableMsg struct{ tag string }
+type updateAvailableMsg struct {
+	tag       string
+	migration bool
+}
 
 // updatePrefetchedMsg carries the result of the background download.
 type updatePrefetchedMsg struct {
 	tag  string
 	file string
+	rust bool
 	err  error
 }
 
@@ -85,7 +89,8 @@ const (
 	updateReady
 	updateFailed
 	updateDismissed
-	updateNotice // newer release exists but this binary cannot replace itself
+	updateNotice  // newer release exists but this binary cannot replace itself
+	updateMigrate // the running release has a Rust build: announced, not downloaded
 )
 
 // ── Model ────────────────────────────────────────────────────────────────────
@@ -160,7 +165,7 @@ type Model struct {
 	Width       int
 	Height      int
 	ScannerChan <-chan scanner.ScanProgress
-	UpdateChan  <-chan string
+	UpdateChan  <-chan updater.Available
 	CancelScan  context.CancelFunc
 	SortBy      SortKey
 	SortReverse bool
@@ -212,11 +217,12 @@ type Model struct {
 	updateState updateState
 	updateTag   string
 	updateFile  string
+	updateRust  bool // updateFile is the Rust build
 	updateErr   string
 
 	// set when the user accepted the update: main installs this file and
 	// re-execs the binary after the TUI has fully exited.
-	PendingUpdate string
+	PendingUpdate updater.Prefetched
 
 	// generation counter — incremented on each navigation to discard stale messages
 	generation int
@@ -272,6 +278,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case updateAvailableMsg:
 		m.updateTag = msg.tag
+		if msg.migration {
+			m.updateState = updateMigrate
+			return m, nil
+		}
 		if !updater.CanSelfUpdate() {
 			m.updateState = updateNotice
 			return m, nil
@@ -292,7 +302,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.updateState = updateReady
-		m.updateFile = msg.file
+		m.updateFile, m.updateRust = msg.file, msg.rust
 		return m, nil
 
 	case diskInfoMsg:
@@ -424,12 +434,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.CancelScan != nil {
 				m.CancelScan()
 			}
-			m.PendingUpdate = m.updateFile
+			m.PendingUpdate = updater.Prefetched{Tag: m.updateTag, File: m.updateFile, Rust: m.updateRust}
 			return m, tea.Quit
 		}
 		return m, nil
 	case "i":
-		if m.updateState == updateDownloading || m.updateState == updateReady || m.updateState == updateNotice {
+		switch m.updateState {
+		case updateDownloading, updateReady, updateNotice, updateMigrate:
 			file := m.updateFile
 			m.updateState = updateDismissed
 			m.updateFile = ""
@@ -916,13 +927,13 @@ func spinTick() tea.Cmd {
 	return tea.Tick(100*time.Millisecond, func(time.Time) tea.Msg { return spinMsg{} })
 }
 
-func listenForUpdate(ch <-chan string) tea.Cmd {
+func listenForUpdate(ch <-chan updater.Available) tea.Cmd {
 	return func() tea.Msg {
-		tag, ok := <-ch
-		if !ok || tag == "" {
+		up, ok := <-ch
+		if !ok || up.Tag == "" {
 			return nil
 		}
-		return updateAvailableMsg{tag: tag}
+		return updateAvailableMsg{tag: up.Tag, migration: up.Migration}
 	}
 }
 
@@ -930,8 +941,8 @@ func listenForUpdate(ch <-chan string) tea.Cmd {
 // background so the upgrade is instant once the user accepts it.
 func prefetchUpdate(tag string) tea.Cmd {
 	return func() tea.Msg {
-		file, err := updater.Prefetch(tag)
-		return updatePrefetchedMsg{tag: tag, file: file, err: err}
+		p, err := updater.Prefetch(tag)
+		return updatePrefetchedMsg{tag: tag, file: p.File, rust: p.Rust, err: err}
 	}
 }
 

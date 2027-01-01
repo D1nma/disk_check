@@ -199,6 +199,10 @@ relaunches itself on the same path and arguments. The installed updater
 requires the release SHA256SUMS entry to match; `--update` does the same
 without a restart prompt.
 
+On Linux amd64 and arm64, a future release will replace the Go binary with its
+Rust rewrite. The Go binary is kept next to it and `disk-explorer --rollback`
+restores it: see [docs/rust-migration.md](docs/rust-migration.md).
+
 ### Benchmark against ncdu
 
 ```bash
@@ -264,7 +268,7 @@ git tag v1.2.3
 git push origin v1.2.3
 ```
 
-The `release.yml` workflow builds the 14 static binaries listed under Requirements (12 Linux architectures, 2 macOS), generates `SHA256SUMS`, and publishes a GitHub Release automatically. Remote scans of hosts of another architecture download those release binaries.
+The `release.yml` workflow builds the 14 static binaries listed under Requirements (12 Linux architectures, 2 macOS), generates `SHA256SUMS`, and publishes a GitHub Release automatically. Moving users to Rust is a separate, explicit step: [docs/rust-migration.md](docs/rust-migration.md). Remote scans of hosts of another architecture download those release binaries.
 
 ---
 

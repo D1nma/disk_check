@@ -11,3 +11,6 @@ dist/
 
 # agent worktrees (local tooling)
 .claude/worktrees/
+
+# Rust prototype build artifacts
+rust/target/

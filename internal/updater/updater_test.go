@@ -88,7 +88,8 @@ func TestPrefetchAndInstall(t *testing.T) {
 			repoURL = srv.URL
 			defer func() { repoURL = orig }()
 
-			file, err := Prefetch(tt.tag)
+			p, err := Prefetch(tt.tag)
+			file := p.File
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("Prefetch(%q) error = %v, wantErr %v", tt.tag, err, tt.wantErr)
 			}

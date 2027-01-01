@@ -533,6 +533,46 @@ else
   echo "[SKIP] build.sh version policy (git absent)"
 fi
 
+echo -e "\nRunning tests for scripts/release-sums.sh..."
+
+_release_sums="$(cd "$(dirname "$0")/.." && pwd)/scripts/release-sums.sh"
+# _release PUBLISH_RUST RUST_SWITCH [COMMANDE] : prépare une fausse release
+# complète, exécute COMMANDE dedans, puis release-sums.sh. Affiche SHA256SUMS.
+_release() {
+  local d rc a f
+  d=$(mktemp -d)
+  (
+    cd "$d" || exit 1
+    for a in amd64 arm64; do
+      echo "go disk-explorer-rust-switch" > "disk-explorer-linux-$a"
+      echo musl > "disk-explorer-rust-linux-$a"
+      echo gnu > "disk-explorer-rust-linux-$a-gnu"
+    done
+    for f in *; do sha256sum "$f" > "$f.sha256"; done
+    eval "${3:-:}"
+    PUBLISH_RUST="$1" RUST_SWITCH="$2" bash "$_release_sums" . v9.9.9 2>/dev/null && cat SHA256SUMS
+  )
+  rc=$?
+  rm -rf "$d"
+  return $rc
+}
+assert_true '[[ "$(_release "" "" "rm *rust*" | wc -l)" == 2 ]]' \
+  "release-sums: par défaut, Go seul et pas de bascule"
+assert_true '_release true "" >/dev/null && ! _release true "" | grep -q rust-switch' \
+  "release-sums: PUBLISH_RUST seul ne bascule pas"
+assert_true '_release true true | grep -q "  disk-explorer-rust-switch$"' \
+  "release-sums: RUST_SWITCH ajoute le fichier de bascule"
+assert_true '! _release "" true' "release-sums: RUST_SWITCH sans PUBLISH_RUST → échec"
+assert_true '! _release true yes' "release-sums: valeur de RUST_SWITCH inconnue → échec"
+for _asset in linux-amd64 linux-arm64 rust-linux-{amd64,arm64}{,-gnu}; do
+  assert_true '! _release true true "rm disk-explorer-$_asset disk-explorer-$_asset.sha256"' \
+    "release-sums: bascule sans disk-explorer-$_asset → échec"
+done
+assert_true '! _release true true "echo old > disk-explorer-linux-arm64"' \
+  "release-sums: bascule avec un binaire Go qui n'est pas un pont → échec"
+assert_true '! _release true "" "echo DISK_EXPLORER_UPDATE_BASE > disk-explorer-rust-linux-amd64"' \
+  "release-sums: binaire Rust avec test-update-url → échec"
+
 echo -e "\nSummary: $total tests, $((total - failed)) passed, $failed failed."
 
 if [ $failed -ne 0 ]; then

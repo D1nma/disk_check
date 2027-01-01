@@ -214,7 +214,7 @@ func TestUpdatePromptStateMachine(t *testing.T) {
 
 	// 'u' outside the ready state does nothing.
 	m4, _ := m3.Update(keyMsg("u"))
-	if m4.(Model).PendingUpdate != "" {
+	if m4.(Model).PendingUpdate.File != "" {
 		t.Fatalf("u must be ignored when no update is ready")
 	}
 
@@ -228,9 +228,29 @@ func TestUpdatePromptStateMachine(t *testing.T) {
 	if fm, ok := m5.(Model); ok && fm.updateState == updateReady {
 		// Update with 'u':
 		m6, _ := m5.Update(keyMsg("u"))
-		if fm2 := m6.(Model); fm2.PendingUpdate != "/tmp/fake" {
-			t.Fatalf("PendingUpdate = %q, want /tmp/fake", fm2.PendingUpdate)
+		if fm2 := m6.(Model); fm2.PendingUpdate.File != "/tmp/fake" {
+			t.Fatalf("PendingUpdate = %+v, want /tmp/fake", fm2.PendingUpdate)
 		}
+	}
+
+	// A Rust build is announced as such, and main must know it to keep a backup.
+	rust, _ := Model{}.Update(updateAvailableMsg{tag: "v9.9.9"})
+	rust, _ = rust.Update(updatePrefetchedMsg{tag: "v9.9.9", file: "/tmp/fake", rust: true})
+	if banner := strings.Join(rust.(Model).footerLines(), "\n"); !strings.Contains(banner, "version Rust") {
+		t.Fatalf("banner does not announce the Rust build: %s", banner)
+	}
+	rust, _ = rust.Update(keyMsg("u"))
+	if p := rust.(Model).PendingUpdate; !p.Rust || p.Tag != "v9.9.9" {
+		t.Fatalf("PendingUpdate = %+v, want the Rust build of v9.9.9", p)
+	}
+
+	// Rust build of the running version: a banner, no download.
+	mig, cmd := Model{}.Update(updateAvailableMsg{tag: "v9.9.9", migration: true})
+	if banner := strings.Join(mig.(Model).footerLines(), "\n"); cmd != nil || !strings.Contains(banner, "--update") {
+		t.Fatalf("migration notice: cmd %v, banner %s", cmd != nil, banner)
+	}
+	if mig, _ = mig.Update(keyMsg("i")); mig.(Model).updateState != updateDismissed {
+		t.Fatal("i must hide the migration notice")
 	}
 
 	// Failed downloads surface an error message instead of the prompt.

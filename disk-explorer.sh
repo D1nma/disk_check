@@ -30,7 +30,7 @@ fi
 #                (<dernier-tag>-<n>-g<hash>), sinon le hash court.
 #   BINARY_TAG : release dont try_go_binary télécharge le binaire Go — tag
 #                exact, sinon dernier tag atteignable ; vide = Bash seul.
-VERSION="v2.3.0"
+VERSION="v2.3.0-11-gcfb6ada"
 BINARY_TAG="v2.3.0"
 REPO_URL="https://github.com/D1nma/disk_check"
 CACHE_DIR="${HOME}/.cache/disk-explorer/bin/${BINARY_TAG}"
@@ -2642,6 +2642,13 @@ remote_run_all() {
 }
 
 try_go_binary() {
+  # Permet de pointer explicitement vers un binaire local (ex. prototype Rust).
+  if [[ -n "${DISK_EXPLORER_BIN:-}" && -x "${DISK_EXPLORER_BIN}" ]]; then
+    go_args_from_bash_args "$@" || return 0
+    (( GO_NO_COLOR )) && export NO_COLOR=1
+    exec "${DISK_EXPLORER_BIN}" "${GO_ARGS[@]}"
+  fi
+
   # Seuls les builds rattachés à une release publiée ont un binaire.
   [[ "$BINARY_TAG" =~ ^v[0-9] ]] || return 0
 
