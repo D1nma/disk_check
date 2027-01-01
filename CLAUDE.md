@@ -154,7 +154,7 @@ git push origin v1.2.3
 
 **Go binary**: Linux (amd64, 386, arm v6+, arm64, riscv64, ppc64le, s390x, loong64, mips/mipsle/mips64/mips64le softfloat) and macOS (amd64, arm64). Built with `CGO_ENABLED=0` for static linking. `/proc`-based features (`live.Tracker`, `reconcile.DeletedOpen`, mountinfo) are Linux-only behind build tags with stubs; Linux-only tests live in `*_linux_test.go`.
 
-**Rust binary** (not the published version yet): Linux amd64 and arm64, two builds.
+**Rust binary** (installed by updates since v2.5.0): Linux amd64 and arm64, two builds.
 - glibc (`-gnu`): the faster one, needs glibc ≥ 2.31 (Debian 11, Ubuntu 20.04) and `libgcc_s.so.1`. The minimum is `updater::MIN_GLIBC`. `scripts/build-rust-release.sh` links against pinned Debian 11 packages and fails if the binary needs more; to change the minimum, change both.
 - musl: static, for Alpine, older glibc and everything else.
 - `--update` reads the version inside the system's `libc.so.6` (the loader alone proves nothing: gcompat installs one on Alpine), then runs the verified glibc binary with `-version` before installing it. Any doubt means musl; a bad checksum is always an error.

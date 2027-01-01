@@ -1,6 +1,6 @@
 # disk-explorer
 
-A fast, interactive disk usage explorer. Written in Go with a Bash bootstrap and fallback.
+A fast, interactive disk usage explorer. From v2.5.0, written in Rust for Linux amd64 and arm64, and in Go for macOS and other Linux architectures, with a Bash bootstrap and fallback.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/D1nma/disk_check/main/install.sh | bash
@@ -52,7 +52,7 @@ anything there.
 curl -fsSL https://raw.githubusercontent.com/D1nma/disk_check/main/install.sh | bash
 ```
 
-Installs the binary to `~/.local/bin`. Override with `DISK_EXPLORER_INSTALL_DIR=/usr/local/bin`.
+Installs the Go binary to `~/.local/bin`. Override with `DISK_EXPLORER_INSTALL_DIR=/usr/local/bin`. On Linux amd64 and arm64, run `~/.local/bin/disk-explorer --update` afterwards to switch to Rust (v2.5.0 and later).
 
 ### Run without installing
 
@@ -60,7 +60,45 @@ Installs the binary to `~/.local/bin`. Override with `DISK_EXPLORER_INSTALL_DIR=
 curl -fsSL https://raw.githubusercontent.com/D1nma/disk_check/main/disk-explorer.sh | bash
 ```
 
-The script downloads, verifies and caches the Go binary of the release it was built from: the exact tag, or else the latest release tag reachable from its commit, so the copy on `main` uses the latest release. It runs the binary when every option has a Go equivalent (`--path DIR` becomes the positional path, `--top-count N` becomes `--top N`). Bash-only options (`--remote*`, `--self-check`, `--sort mtime`, `--file-size apparent`, `--max-depth`, `--top-files`, `--no-default-excludes`, `--help`, `--bash`) use the full Bash fallback. So do builds with no release tag and runs where the download fails (for example offline).
+The script downloads, verifies and caches the Go binary of the release it was built from: the exact tag, or else the latest release tag reachable from its commit, so the copy on `main` uses the latest release. It runs the binary when every option has a Go equivalent (`--path DIR` becomes the positional path, `--top-count N` becomes `--top N`). Bash-only options (`--remote*`, `--self-check`, `--sort mtime`, `--file-size apparent`, `--max-depth`, `--top-files`, `--no-default-excludes`, `--help`, `--bash`) use the full Bash fallback. So do builds with no release tag and runs where the download fails (for example offline). On Linux amd64 and arm64, the cached binary (v2.4.0 or later) can be switched to Rust with `~/.cache/disk-explorer/bin/<tag>/disk-explorer --update`; subsequent runs of the script use the cached Rust binary.
+
+---
+
+## Rust version and migration from Go
+
+Starting with v2.5.0, Linux amd64 and arm64 installations move to the Rust version when the user updates. v2.4.0 published Rust only for manual download.
+
+| Warm-cache scan | Go time | Rust (glibc) time | Go memory | Rust (glibc) memory |
+|---|---:|---:|---:|---:|
+| Raspberry Pi 5, `/usr` (141,111 files) | 131.5 ms | 109.9 ms (−16%) | 33.5 MiB | 17.1 MiB (−49%) |
+| amd64, synthetic tree (203,702 entries) | 106.7 ms | 74.8 ms (−30%) | 37.6 MiB | 19.7 MiB (−48%) |
+
+Times are medians. Memory is the median over 6 runs on the Pi and the maximum over 12 runs on amd64.
+
+Two Rust builds are available for each of `amd64` and `arm64` on the [releases page](https://github.com/D1nma/disk_check/releases/latest):
+
+- `disk-explorer-rust-linux-<arch>-gnu`: faster, requires glibc ≥ 2.31 and `libgcc_s.so.1` (for example Debian 11 or newer, Ubuntu 20.04 or newer).
+- `disk-explorer-rust-linux-<arch>`: static musl binary, for Alpine, older glibc, or as a fallback.
+
+macOS (both `amd64` and `arm64`), Linux architectures other than amd64 and arm64, and the binaries sent to remote hosts by the Go version remain Go. The Bash fallback remains available.
+
+### Update
+
+```bash
+disk-explorer --update
+```
+
+From v2.4.0, one update installs Rust (also through `[u]` in the TUI). From v2.3.0 or older, the first `--update` installs the Go bridge of the new release and a second `--update` installs Rust. Before replacing Go, the updater verifies SHA256 and checks that the Rust binary starts: glibc first, then musl; if neither starts, Go is kept. The Go binary is saved next to the executable as `disk-explorer.go-backup`, and scan history is preserved.
+
+`install.sh` and `disk-explorer.sh` initially install or cache the Go binary; the same `--update` then moves it to Rust. Rerunning `install.sh` over an existing installation replaces the binary with the Go one. Rust uses `curl` for its later updates (install it on a minimal Alpine system).
+
+### Return to Go
+
+```bash
+disk-explorer --rollback
+```
+
+This restores the saved Go binary without using the network. It creates `disk-explorer.go-hold` next to the executable: while this file exists, subsequent updates stay on Go. To move to Rust again, remove that file and run `disk-explorer --update`. See [docs/rust-migration.md](docs/rust-migration.md) for manual recovery if Rust no longer starts.
 
 ---
 
@@ -199,9 +237,9 @@ relaunches itself on the same path and arguments. The installed updater
 requires the release SHA256SUMS entry to match; `--update` does the same
 without a restart prompt.
 
-On Linux amd64 and arm64, a future release will replace the Go binary with its
-Rust rewrite. The Go binary is kept next to it and `disk-explorer --rollback`
-restores it: see [docs/rust-migration.md](docs/rust-migration.md).
+On Linux amd64 and arm64, updating to v2.5.0 or later installs Rust.
+`disk-explorer --rollback` restores Go: see
+[Rust version and migration from Go](#rust-version-and-migration-from-go).
 
 ### Benchmark against ncdu
 
@@ -254,7 +292,8 @@ src/                     # Bash implementation (fallback)
 
 | Mode | Requirements |
 |------|-------------|
-| Go binary (default) | Linux or macOS. Static binaries (`CGO_ENABLED=0`) — any distro: glibc, musl/Alpine, Busybox. Linux archs: `amd64`, `386`, `arm` (ARMv6+ — Raspberry Pi 32-bit), `arm64`, `riscv64`, `ppc64le`, `s390x`, `loong64`, `mips`, `mipsle`, `mips64`, `mips64le` (MIPS builds use softfloat for FPU-less routers). macOS: `amd64`, `arm64`. `install.sh` and the `disk-explorer.sh` bootstrap auto-detect `uname -m`. |
+| Go binary (macOS and other architectures; installer bootstrap) | Linux or macOS. Static binaries (`CGO_ENABLED=0`) — any distro: glibc, musl/Alpine, Busybox. Linux archs: `amd64`, `386`, `arm` (ARMv6+ — Raspberry Pi 32-bit), `arm64`, `riscv64`, `ppc64le`, `s390x`, `loong64`, `mips`, `mipsle`, `mips64`, `mips64le` (MIPS builds use softfloat for FPU-less routers). macOS: `amd64`, `arm64`. `install.sh` and the `disk-explorer.sh` bootstrap auto-detect `uname -m`. |
+| Rust binary (default after updating on Linux amd64 and arm64) | glibc ≥ 2.31 and `libgcc_s.so.1`, or the static musl build. `curl` for updates. |
 | Bash fallback | Bash ≥ 4.4, GNU coreutils (`find -printf`, `sort -z`, `du -0`, `head -z`) — used automatically when no binary matches, the build has no release tag, or an option is Bash-only |
 
 macOS Bash fallback: `brew install bash coreutils gawk findutils`
@@ -268,7 +307,7 @@ git tag v1.2.3
 git push origin v1.2.3
 ```
 
-The `release.yml` workflow builds the 14 static binaries listed under Requirements (12 Linux architectures, 2 macOS), generates `SHA256SUMS`, and publishes a GitHub Release automatically. Moving users to Rust is a separate, explicit step: [docs/rust-migration.md](docs/rust-migration.md). Remote scans of hosts of another architecture download those release binaries.
+The `release.yml` workflow builds the 14 static binaries listed under Requirements (12 Linux architectures, 2 macOS), generates `SHA256SUMS`, and publishes a GitHub Release automatically. The workflow also publishes the Rust binaries when `PUBLISH_RUST=true` and moves Linux amd64/arm64 users to Rust when `RUST_SWITCH=true` (both enabled for v2.5.0). Keep both enabled for later releases: [docs/rust-migration.md](docs/rust-migration.md). Remote scans of hosts of another architecture download those release binaries.
 
 ---
 
