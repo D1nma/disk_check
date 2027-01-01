@@ -445,6 +445,55 @@ pub fn install(file: &Path, exe: &Path) -> Result<(), String> {
         })
 }
 
+/// Files next to the executable, named by the Go bridge
+/// (internal/updater/migrate.go): the Go binary it saved before installing
+/// Rust, and the file that keeps this installation on Go after a rollback.
+/// Rust updates never touch them.
+pub const BACKUP_SUFFIX: &str = ".go-backup";
+pub const HOLD_SUFFIX: &str = ".go-hold";
+
+fn beside(exe: &Path, suffix: &str) -> PathBuf {
+    let mut name = exe.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Put the saved Go binary back in place of `exe`, with a single rename.
+/// Returns its version line and the hold file. Nothing changes on error.
+pub fn rollback(exe: &Path) -> Result<(String, PathBuf), String> {
+    let backup = beside(exe, BACKUP_SUFFIX);
+    if !fs::symlink_metadata(&backup).is_ok_and(|m| m.is_file()) {
+        return Err(format!("aucune version Go sauvegardée ({} introuvable)", backup.display()));
+    }
+    let version = run_cancellable(
+        Command::new(&backup).arg("-version"),
+        Duration::from_secs(5),
+        &AtomicBool::new(false),
+    )
+    .ok()
+    .filter(|o| o.status.success())
+    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    .filter(|v| v.starts_with("disk-explorer "))
+    .ok_or_else(|| format!("la sauvegarde {} ne démarre pas", backup.display()))?;
+
+    // The hold file comes first: Go must never run without it, or its next
+    // update would bring Rust back.
+    let hold = beside(exe, HOLD_SUFFIX);
+    let created = !hold.exists();
+    File::options()
+        .create(true)
+        .append(true)
+        .open(&hold)
+        .map_err(|e| format!("{} : {}", hold.display(), e))?;
+    if let Err(e) = fs::rename(&backup, exe) {
+        if created {
+            let _ = fs::remove_file(&hold);
+        }
+        return Err(e.to_string());
+    }
+    Ok((version, hold))
+}
+
 #[cfg(feature = "test-update-url")]
 fn api_url() -> String {
     std::env::var("DISK_EXPLORER_UPDATE_API")

@@ -81,7 +81,7 @@ bats tests/is_integer.bats --filter "is_integer: zero"
 | `internal/export` | ncdu JSON `WriteNcdu`/`ReadNcdu` (streaming), Prometheus `WriteProm` |
 | `internal/remote` | Agentless SSH scan: probe, push binary, `--export -`, read back |
 | `internal/textsafe` | `Clean()` — neutralise control chars, escapes, bidi overrides in untrusted names |
-| `internal/updater` | `LatestRelease()`, `Newer()` (semver), `UpdateAvailable()`, `CheckEnabled()`, `FetchBinary()` (any GOOS/GOARCH, SHA256-verified), `SelfUpdate()` |
+| `internal/updater` | `LatestRelease()`, `Newer()` (semver), `UpdateAvailable()`, `CheckEnabled()`, `FetchBinary()` (any GOOS/GOARCH, SHA256-verified), `SelfUpdate()`; `migrate.go`: move to the Rust build |
 
 ### Bash modules
 
@@ -139,7 +139,7 @@ bats tests/is_integer.bats --filter "is_integer: zero"
 | Workflow | Trigger | Action |
 |----------|---------|--------|
 | `ci.yml` | Push / PR to `main` | gofmt, `go vet`, `go test -race ./...`; macOS `go test`; Bash: `build.sh` sync check, shellcheck (errors), `tests/run_tests.sh`, bats; cross-compile of every release target |
-| `release.yml` | Push of a `v*` tag | Build 14 static binaries (12 Linux archs, 2 macOS) with version ldflags, generate `SHA256SUMS`, publish GitHub Release. Rust assets (`disk-explorer-rust-linux-{amd64,arm64}` static musl, same names + `-gnu` for glibc) are added only when the repository variable `PUBLISH_RUST` is `true`; the Rust updater never downloads the Go names |
+| `release.yml` | Push of a `v*` tag | Build 14 static binaries (12 Linux archs, 2 macOS) with version ldflags, generate `SHA256SUMS`, publish GitHub Release. Rust assets (`disk-explorer-rust-linux-{amd64,arm64}` static musl, same names + `-gnu` for glibc) are added only when the repository variable `PUBLISH_RUST` is `true`; the Rust updater never downloads the Go names. `RUST_SWITCH=true` also moves Go installations to Rust (`scripts/release-sums.sh`) |
 
 Go version is read from `go.mod` via `go-version-file: 'go.mod'` in `actions/setup-go`.
 
@@ -161,7 +161,9 @@ git push origin v1.2.3
 - `--ssh` from a released glibc build sends the musl binary, since the host's libc is unknown.
 - musl keeps its default allocator: mimalloc was slower and used 6 times the memory (`scripts/bench-rust.py`, 204k entries).
 
-Check everything with `bash scripts/verify.sh` (`tests`, `release`, `bench`).
+**Go → Rust migration** (`docs/rust-migration.md`): the Go binary is a bridge that replaces itself with Rust when `SHA256SUMS` lists `disk-explorer-rust-switch`, and keeps `<exe>.go-backup` for `--rollback`. Both versions read and write the same snapshots: names are quoted like Go's `strconv.Quote`, never with Rust's `{:?}`.
+
+Check everything with `bash scripts/verify.sh` (`tests`, `release`, `migration`, `bench`); `bash scripts/test-migration.sh` runs the migration on Debian and Alpine.
 
 **Bash fallback**: GNU/Linux and macOS (with Homebrew GNU coreutils). Requires Bash ≥ 4.4. The shim at the top of `main.sh` re-execs via `/opt/homebrew/bin/bash` or `/usr/local/bin/bash` on macOS when the system Bash is too old.
 

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use flate2::read::GzDecoder;
@@ -216,21 +217,22 @@ impl Store {
 
     pub fn save(&self, s: &Snapshot) -> io::Result<()> {
         let dir = self.key_dir(&s.id, &s.mode);
-        fs::create_dir_all(&dir)?;
+        // Private, like Go: a snapshot lists the names found by the scan.
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
         let ts = now_unix_nanos();
         let dest = dir.join(format!("{}.snap.gz", ts));
         let tmp = dir.join(format!(".tmp-{}-{}", std::process::id(), ts));
         let res = (|| -> io::Result<()> {
-            let f = File::create(&tmp)?;
+            let f = File::options().write(true).create_new(true).mode(0o600).open(&tmp)?;
             let enc = GzEncoder::new(f, Compression::default());
             let mut bw = BufWriter::new(enc);
             writeln!(
                 bw,
-                "{}\t{}\t{}\t{}\t{}\t{:?}",
-                MAGIC, s.time_sec, s.mode, s.entries, s.size, s.id
+                "{}\t{}\t{}\t{}\t{}\t{}",
+                MAGIC, s.time_sec, s.mode, s.entries, s.size, go_quote(s.id.as_bytes())
             )?;
             for (p, &sz) in &s.sizes {
-                writeln!(bw, "{}\t{:?}", sz, String::from_utf8_lossy(p))?;
+                writeln!(bw, "{}\t{}", sz, go_quote(p))?;
             }
             let enc = bw.into_inner().map_err(|e| e.into_error())?;
             enc.finish()?;
@@ -270,14 +272,15 @@ fn read_snapshot_file(path: &Path) -> io::Result<Snapshot> {
     let size: i64 = parts[4]
         .parse()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "size"))?;
-    let id = unquote_simple(parts[5]);
+    let id = go_unquote(parts[5]).ok_or_else(|| invalid("id"))?;
+    let id = String::from_utf8_lossy(&id).into_owned();
     let mut sizes = HashMap::new();
     let mut line = String::new();
     while br.read_line(&mut line)? > 0 {
         let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
         if let Some((sz_s, p_s)) = trimmed.split_once('\t') {
             if let Ok(sz) = sz_s.parse::<i64>() {
-                sizes.insert(unquote_simple(p_s).into_bytes(), sz);
+                sizes.insert(go_unquote(p_s).ok_or_else(|| invalid("chemin"))?, sz);
             }
         }
         line.clear();
@@ -292,29 +295,70 @@ fn read_snapshot_file(path: &Path) -> io::Result<Snapshot> {
     })
 }
 
-fn unquote_simple(s: &str) -> String {
-    let inner = s.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(s);
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('r') => out.push('\r'),
-                Some('t') => out.push('\t'),
-                Some('"') => out.push('"'),
-                Some('\\') => out.push('\\'),
-                Some(o) => {
-                    out.push('\\');
-                    out.push(o);
-                }
-                None => out.push('\\'),
+fn invalid(what: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what.to_string())
+}
+
+/// Quote a name so that Go's strconv.Unquote reads it back: Go refuses a whole
+/// snapshot for one bad escape, and Rust's {:?} writes `\u{301}`.
+pub fn go_quote(name: &[u8]) -> String {
+    let mut out = String::with_capacity(name.len() + 2);
+    out.push('"');
+    for chunk in name.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '"' | '\\' => out.extend(['\\', c]),
+                '\0'..='\x1f' | '\x7f' => out += &format!("\\x{:02x}", c as u32),
+                _ => out.push(c),
             }
-        } else {
-            out.push(c);
+        }
+        for b in chunk.invalid() {
+            out += &format!("\\x{:02x}", b);
         }
     }
+    out.push('"');
     out
+}
+
+/// Inverse of Go's strconv.Quote, which escapes non-printable characters
+/// (`\u00a0`) and invalid UTF-8 (`\xe9`). None when malformed.
+pub fn go_unquote(s: &str) -> Option<Vec<u8>> {
+    let mut rest = s.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = Vec::with_capacity(rest.len());
+    while let Some(pos) = rest.find('\\') {
+        out.extend_from_slice(&rest.as_bytes()[..pos]);
+        let kind = *rest.as_bytes().get(pos + 1)?;
+        rest = rest.get(pos + 2..)?;
+        let digits = match kind {
+            b'x' => 2,
+            b'u' => 4,
+            b'U' => 8,
+            _ => 0,
+        };
+        if digits > 0 {
+            let code = u32::from_str_radix(rest.get(..digits)?, 16).ok()?;
+            rest = &rest[digits..];
+            if kind == b'x' {
+                out.push(code as u8);
+            } else {
+                out.extend_from_slice(char::from_u32(code)?.encode_utf8(&mut [0; 4]).as_bytes());
+            }
+            continue;
+        }
+        out.push(match kind {
+            b'a' => 7,
+            b'b' => 8,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => b'\r',
+            b'"' | b'\\' => kind,
+            _ => return None,
+        });
+    }
+    out.extend_from_slice(rest.as_bytes());
+    Some(out)
 }
 
 pub fn now_sec() -> i64 {

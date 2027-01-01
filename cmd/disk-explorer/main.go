@@ -287,14 +287,36 @@ func runUpdate(stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Erreur : impossible de vérifier la dernière version : %v\n", err)
 		return exitFatal
 	}
-	if !updater.Newer(tag, version) {
-		fmt.Fprintf(stdout, "Déjà à jour (%s ; dernière publiée : %s)\n", version, tag)
+	if hold, held := updater.HoldFile(); held {
+		defer fmt.Fprintf(stdout, "Version Go conservée depuis le retour arrière. Pour repasser à Rust : supprimez %s puis relancez --update\n", hold)
+	}
+	if updater.Newer(tag, version) {
+		if err := updater.SelfUpdate(tag); err != nil {
+			fmt.Fprintf(stderr, "Erreur de mise à jour : %v\n", err)
+			return exitFatal
+		}
 		return exitOK
 	}
-	if err := updater.SelfUpdate(tag); err != nil {
-		fmt.Fprintf(stderr, "Erreur de mise à jour : %v\n", err)
-		return exitFatal
+	if tag == version {
+		// An older release that skipped the bridge version landed here.
+		offered, err := updater.MigrationAvailable(tag)
+		if err != nil {
+			fmt.Fprintf(stderr, "Erreur : impossible de chercher la version Rust de %s : %v\n", tag, err)
+			return exitFatal
+		}
+		if offered {
+			migrated, err := updater.Migrate(tag)
+			if err != nil {
+				fmt.Fprintf(stderr, "Erreur de passage à la version Rust, version Go conservée : %v\n", err)
+				return exitFatal
+			}
+			if !migrated {
+				fmt.Fprintf(stderr, "La version Rust de %s ne démarre pas sur ce système : version Go conservée\n", tag)
+			}
+			return exitOK
+		}
 	}
+	fmt.Fprintf(stdout, "Déjà à jour (%s ; dernière publiée : %s)\n", version, tag)
 	return exitOK
 }
 
@@ -784,7 +806,7 @@ func runRemoteTUI(stderr io.Writer, cfg *config, t remote.Target) int {
 
 func runProgram(stderr io.Writer, m tui.Model, updates bool) int {
 	if updates && updater.CheckEnabled() {
-		updateCh := make(chan string, 1)
+		updateCh := make(chan updater.Available, 1)
 		go func() {
 			if latest, ok := updater.UpdateAvailable(version); ok {
 				updateCh <- latest
@@ -806,7 +828,7 @@ func runProgram(stderr io.Writer, m tui.Model, updates bool) int {
 		fmt.Fprintf(stderr, "Erreur : %v\n", fm.FatalErr)
 		return exitFatal
 	}
-	if fm.PendingUpdate == "" {
+	if fm.PendingUpdate.File == "" {
 		return exitOK
 	}
 	// The user accepted the update: the TUI has exited and the terminal is
@@ -818,6 +840,9 @@ func runProgram(stderr io.Writer, m tui.Model, updates bool) int {
 	exe, err := os.Executable()
 	if err != nil {
 		exe = os.Args[0]
+	}
+	if fm.PendingUpdate.Rust {
+		fmt.Print(updater.MigrationMessage(fm.PendingUpdate.Tag))
 	}
 	fmt.Println("Mise à jour installée — relance de disk-explorer…")
 	if err := syscall.Exec(exe, os.Args, os.Environ()); err != nil {

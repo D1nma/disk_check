@@ -160,11 +160,15 @@ jobs:
           path: dist/
           merge-multiple: true
 
+      # RUST_SWITCH (repository variable, off by default) moves the Linux
+      # amd64/arm64 Go installations to Rust: docs/rust-migration.md. The
+      # script fails, and nothing is published, if PUBLISH_RUST is off or a
+      # binary is missing.
       - name: Build SHA256SUMS
-        working-directory: dist
-        run: |
-          cat *.sha256 > SHA256SUMS
-          rm *.sha256
+        env:
+          PUBLISH_RUST: ${{ vars.PUBLISH_RUST }}
+          RUST_SWITCH: ${{ vars.RUST_SWITCH }}
+        run: bash scripts/release-sums.sh dist "$GITHUB_REF_NAME"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2

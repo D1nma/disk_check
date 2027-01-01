@@ -66,6 +66,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0 # the migration test builds the old Go version
 
       - name: Build and check the libc of both variants
         env:
@@ -86,6 +88,14 @@ jobs:
           on ubuntu:18.04 musl
           on alpine:3.20 musl
           on alpine:3.20 musl "apk add -q gcompat libgcc &&"
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+
+      - name: Migration from the published Go version, and back (Debian, Alpine)
+        run: bash scripts/test-migration.sh
 
   macos:
     # walk_unix.go, mtime_darwin.go and the darwin statfs paths only run here.

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -175,8 +176,18 @@ func (m Model) footerLines() []string {
 	switch m.updateState {
 	case updateDownloading:
 		lines = append(lines, yellowStyle.Render(fmt.Sprintf("  ⬇ Mise à jour %s : téléchargement en cours…", m.updateTag)))
+	case updateMigrate:
+		exe, err := os.Executable()
+		if err != nil {
+			exe = "disk-explorer"
+		}
+		lines = append(lines, yellowStyle.Render(fmt.Sprintf("  Version Rust de %s disponible, pour y passer : %s --update  ·  [i] masquer", m.updateTag, textsafe.Clean(exe))))
 	case updateReady:
-		lines = append(lines, yellowStyle.Render(fmt.Sprintf("  Mise à jour %s prête — [u] installer et redémarrer  ·  [i] ignorer cette session", m.updateTag)))
+		what := m.updateTag
+		if m.updateRust {
+			what += " (version Rust, Go sauvegardé)"
+		}
+		lines = append(lines, yellowStyle.Render(fmt.Sprintf("  Mise à jour %s prête — [u] installer et redémarrer  ·  [i] ignorer cette session", what)))
 	case updateFailed:
 		lines = append(lines, yellowStyle.Render(fmt.Sprintf("  Mise à jour %s indisponible : %s", m.updateTag, m.updateErr)))
 	case updateNotice:

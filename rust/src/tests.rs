@@ -205,6 +205,88 @@ fn test_updater_semver_and_checksum() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// Go and Rust share the history: names must survive both ways.
+#[test]
+fn snapshot_names_are_quoted_like_go() {
+    use crate::snapshot::{go_quote, go_unquote, Snapshot, Store};
+    // Left: strconv.Quote output.
+    for (go, name) in [
+        (r#""a b/é""#, "a b/é".as_bytes()),
+        (r#""nbsp\u00a0""#, "nbsp\u{a0}".as_bytes()),
+        (r#""\U000e0001""#, "\u{e0001}".as_bytes()),
+        (r#""latin\xe9""#, b"latin\xe9"),
+        (r#""\a\b\f\n\r\t\v\x1b\"\\'""#, b"\x07\x08\x0c\n\r\t\x0b\x1b\"\\'"),
+    ] {
+        assert_eq!(go_unquote(go).as_deref(), Some(name), "{}", go);
+        assert_eq!(go_unquote(&go_quote(name)).as_deref(), Some(name), "{}", go);
+    }
+    // Raw in Go too; {:?} would write \u{301}, which Go refuses.
+    assert_eq!(go_quote("e\u{301}".as_bytes()), "\"e\u{301}\"");
+    assert_eq!(go_quote(b"\n\xe9\""), r#""\x0a\xe9\"""#);
+    for bad in ["", "\"", "abc", r#""\""#, r#""\u{301}""#, r#""\x4""#, r#""\xé""#, r#""\ud800""#, r#""\é""#] {
+        assert_eq!(go_unquote(bad), None, "{}", bad);
+    }
+
+    let state = temp_dir("snap_names");
+    let store = Store { dir: state.join("new/snapshots") };
+    let name = b"d/\xe9 \"x\"\n\x1b".to_vec();
+    let snap = Snapshot {
+        id: "/srv/e\u{301}".into(),
+        mode: "global".into(),
+        time_sec: 1,
+        entries: 2,
+        size: 3,
+        sizes: [(name.clone(), 1 << 20)].into(),
+    };
+    store.save(&snap).unwrap();
+    let back = store.latest(&snap.id, "global").unwrap();
+    assert_eq!((back.id, back.sizes), (snap.id, snap.sizes));
+    // Same permissions as Go: names are private.
+    let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let dir = fs::read_dir(&store.dir).unwrap().next().unwrap().unwrap().path();
+    let file = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    assert_eq!((mode(&store.dir), mode(&dir), mode(&file)), (0o700, 0o700, 0o600));
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn rollback_restores_go_or_changes_nothing() {
+    use crate::updater::rollback;
+    let dir = temp_dir("rollback");
+    let exe = dir.join("disk-explorer");
+    let backup = dir.join("disk-explorer.go-backup");
+    let hold = dir.join("disk-explorer.go-hold");
+    let script = |p: &std::path::Path, body: &str| {
+        fs::write(p, body).unwrap();
+        fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    fs::write(&exe, "rust").unwrap();
+
+    // No backup, or one that does not start: Rust stays, no hold file.
+    assert!(rollback(&exe).is_err());
+    for bad in ["#!/bin/sh\nexit 1\n", "#!/no/such/loader\n", "#!/bin/sh\necho other\n"] {
+        script(&backup, bad);
+        assert!(rollback(&exe).is_err(), "{}", bad);
+        assert!(backup.exists());
+    }
+    assert_eq!(fs::read(&exe).unwrap(), b"rust");
+    assert!(!hold.exists());
+
+    let go = "#!/bin/sh\necho disk-explorer v3.0.0\n";
+    script(&backup, go);
+    assert_eq!(rollback(&exe).unwrap(), ("disk-explorer v3.0.0".to_string(), hold.clone()));
+    assert_eq!(fs::read_to_string(&exe).unwrap(), go);
+    assert!(hold.exists() && !backup.exists());
+
+    // The rename fails (exe is a directory): no hold file of ours remains.
+    let exe2 = dir.join("other");
+    fs::create_dir_all(exe2.join("x")).unwrap();
+    script(&dir.join("other.go-backup"), go);
+    assert!(rollback(&exe2).is_err());
+    assert!(!dir.join("other.go-hold").exists() && dir.join("other.go-backup").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A release that only carries the Go binary must never replace the Rust one.
 #[test]
 fn updater_never_installs_the_go_asset() {

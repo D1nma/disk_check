@@ -52,6 +52,7 @@ pub(crate) struct Config {
     pub(crate) do_json: bool,
     do_why: bool,
     do_update: bool,
+    do_rollback: bool,
     show_version: bool,
     tree_depth: usize,
     pub(crate) top_n: usize,
@@ -88,11 +89,13 @@ fn print_usage() {
     let _ = writeln!(err, "  -read-only           TUI : interdit la suppression");
     let _ = writeln!(err, "  -report              Écrit le résumé dans un fichier et quitte");
     let _ = writeln!(err, "  -report-dir string   Dossier de sortie pour --report (default \".\")");
+    let _ = writeln!(err, "  -rollback            Remet la version Go sauvegardée à côté de l'exécutable, puis quitte");
     let _ = writeln!(err, "  -scan-workers int    Workers de scan max (0 = automatique, 1-64)");
     let _ = writeln!(err, "  -summary             Affiche un résumé et quitte");
     let _ = writeln!(err, "  -top int             Nombre d'entrées dans --summary/--report/--json (default 20)");
     let _ = writeln!(err, "  -tree                Affiche l'arborescence et quitte");
     let _ = writeln!(err, "  -tree-depth int      Profondeur max pour --tree (default 3)");
+    let _ = writeln!(err, "  -update              Télécharge et installe la dernière version, puis quitte");
     let _ = writeln!(err, "  -version             Affiche la version et quitte");
     let _ = writeln!(err, "  -why                 Explique l'écart entre df et le contenu réel");
 }
@@ -184,6 +187,10 @@ fn parse_args(args: &[std::ffi::OsString]) -> ParseOutcome {
             },
             "update" => match parse_bool(eq_val) {
                 Ok(b) => cfg.do_update = b,
+                Err(e) => return ParseOutcome::Err(e),
+            },
+            "rollback" => match parse_bool(eq_val) {
+                Ok(b) => cfg.do_rollback = b,
                 Err(e) => return ParseOutcome::Err(e),
             },
             "summary" => match parse_bool(eq_val) {
@@ -932,6 +939,25 @@ fn main() -> ExitCode {
     if cfg.show_version {
         println!("disk-explorer {}", VERSION);
         return ExitCode::from(EXIT_OK);
+    }
+    if cfg.do_rollback {
+        let res = std::env::current_exe()
+            .map_err(|e| e.to_string())
+            .and_then(|exe| updater::rollback(&exe));
+        return ExitCode::from(match res {
+            Ok((version, hold)) => {
+                println!("{} (version Go) restauré. Historique et options inchangés.", version);
+                println!(
+                    "Les mises à jour restent en Go. Pour repasser à Rust : supprimez {} puis lancez --update",
+                    hold.display()
+                );
+                EXIT_OK
+            }
+            Err(e) => {
+                eprintln!("Erreur : retour à la version Go impossible, rien n'est modifié : {}", e);
+                EXIT_FATAL
+            }
+        });
     }
     if cfg.do_update {
         if !updater::is_valid_release_tag(VERSION) {

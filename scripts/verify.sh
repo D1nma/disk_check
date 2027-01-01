@@ -1,16 +1,29 @@
 #!/usr/bin/env bash
-# Local verification of the Rust build. Steps (default: tests release):
-#   tests    unit tests, with and without the test-update-url feature
-#   release  the four release binaries with their libc check, then a real
-#            update on this machine
-#   bench    output parity with Go, then speed and memory (scripts/bench-rust.py)
+# Local verification. Steps (default: tests release migration):
+#   tests      unit tests: Go, Bash, Rust with and without test-update-url
+#   release    the four release binaries with their libc check, then a real
+#              update on this machine
+#   migration  from the published Go version to Rust and back, on this machine
+#              (other systems: scripts/test-migration.sh)
+#   bench      output parity with Go, then speed and memory (scripts/bench-rust.py)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 tests() {
-  cargo test --manifest-path rust/Cargo.toml --locked
-  cargo test --manifest-path rust/Cargo.toml --locked --features test-update-url
+  local pid failed=0 pids=() logs=rust/target/test-logs
+  mkdir -p "$logs"
+  { go vet ./... && go test ./...; } > "$logs/go.log" 2>&1 & pids+=($!)
+  bash tests/run_tests.sh > "$logs/bash.log" 2>&1 & pids+=($!)
+  {
+    cargo test --manifest-path rust/Cargo.toml --locked &&
+      cargo test --manifest-path rust/Cargo.toml --locked --features test-update-url
+  } > "$logs/rust.log" 2>&1 & pids+=($!)
+  for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+  if [[ $failed == 1 ]]; then cat "$logs"/*.log; return 1; fi
+  grep -hE '^(ok|Summary|test result)' "$logs"/*.log
 }
+
+migration() { go test -count=1 -v -tags migration ./tests/migration; }
 
 release() {
   export DISK_EXPLORER_VERSION="${DISK_EXPLORER_VERSION:-v0.0.0-local}"
@@ -37,9 +50,10 @@ release() {
 
 bench() { python3 scripts/bench-rust.py; }
 
-[[ $# -gt 0 ]] || set -- tests release
+[[ $# -gt 0 ]] || set -- tests release migration
 for step in "$@"; do
   case "$step" in
-    tests|release|bench) "$step" ;;    *) echo "usage: $0 [tests] [release] [bench]" >&2; exit 64 ;;
+    tests|release|migration|bench) "$step" ;;
+    *) echo "usage: $0 [tests] [release] [migration] [bench]" >&2; exit 64 ;;
   esac
 done
