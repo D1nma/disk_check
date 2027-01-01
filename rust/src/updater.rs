@@ -184,10 +184,16 @@ pub fn glibc_asset_name(goos: &str, goarch: &str) -> String {
 pub fn parse_glibc_banner(libc: &[u8]) -> Option<(u32, u32)> {
     const NAME: &[u8] = b"GNU C Library (";
     const VERSION: &str = " release version ";
-    let mut starts = libc.windows(NAME.len()).enumerate().filter(|(_, w)| *w == NAME);
+    let mut starts = libc
+        .windows(NAME.len())
+        .enumerate()
+        .filter(|(_, w)| *w == NAME);
     starts.find_map(|(i, _)| {
         let line = &libc[i..libc.len().min(i + 256)];
-        let end = line.iter().position(|&b| b == b'\n' || b == 0).unwrap_or(line.len());
+        let end = line
+            .iter()
+            .position(|&b| b == b'\n' || b == 0)
+            .unwrap_or(line.len());
         let line = std::str::from_utf8(&line[..end]).ok()?;
         let version = &line[line.find(VERSION)? + VERSION.len()..];
         let mut parts = version.split(|c: char| !c.is_ascii_digit());
@@ -231,14 +237,24 @@ fn run_curl(args: &[&str], cancel: &AtomicBool) -> Result<Output, String> {
     run_cancellable(Command::new("curl").args(args), Duration::MAX, cancel)
 }
 
-fn run_cancellable(cmd: &mut Command, limit: Duration, cancel: &AtomicBool) -> Result<Output, String> {
+fn run_cancellable(
+    cmd: &mut Command,
+    limit: Duration,
+    cancel: &AtomicBool,
+) -> Result<Output, String> {
     let start = Instant::now();
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("{} introuvable ou échec : {}", cmd.get_program().to_string_lossy(), e))?;
+        .map_err(|e| {
+            format!(
+                "{} introuvable ou échec : {}",
+                cmd.get_program().to_string_lossy(),
+                e
+            )
+        })?;
     loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
@@ -265,18 +281,33 @@ fn run_cancellable(cmd: &mut Command, limit: Duration, cancel: &AtomicBool) -> R
 /// Last word on a glibc binary, once its checksum is verified: it must start
 /// here (loader, libgcc_s.so.1, symbols) and be the expected release.
 fn starts_here(path: &Path, tag: &str, cancel: &AtomicBool) -> bool {
-    run_cancellable(Command::new(path).arg("-version"), Duration::from_secs(5), cancel)
-        .is_ok_and(|o| o.status.success() && o.stdout == format!("disk-explorer {}\n", tag).as_bytes())
+    run_cancellable(
+        Command::new(path).arg("-version"),
+        Duration::from_secs(5),
+        cancel,
+    )
+    .is_ok_and(|o| o.status.success() && o.stdout == format!("disk-explorer {}\n", tag).as_bytes())
 }
 
 /// Static binary, for any host of this platform (SSH targets).
-pub fn fetch_binary(base_url: &str, tag: &str, goos: &str, goarch: &str, dest: &Path) -> Result<(), String> {
+pub fn fetch_binary(
+    base_url: &str,
+    tag: &str,
+    goos: &str,
+    goarch: &str,
+    dest: &Path,
+) -> Result<(), String> {
     let assets = asset_candidates(goos, goarch, None);
     fetch_assets(base_url, tag, &assets, dest, &AtomicBool::new(false))
 }
 
 /// Best binary for the machine we are running on.
-fn fetch_for_this_system(base_url: &str, tag: &str, dest: &Path, cancel: &AtomicBool) -> Result<(), String> {
+fn fetch_for_this_system(
+    base_url: &str,
+    tag: &str,
+    dest: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
     let (goos, goarch) = current_platform();
     let assets = asset_candidates(goos, goarch, detect_glibc(Path::new("/"), goarch));
     fetch_assets(base_url, tag, &assets, dest, cancel)
@@ -309,7 +340,17 @@ fn download_verified(
         return Err(format!("tag de release invalide : {:?}", tag));
     }
     let sums_url = format!("{}/releases/download/{}/SHA256SUMS", base_url, tag);
-    let sums_out = run_curl(&["-fsSL", "--max-time", "10", "-A", "disk-explorer", &sums_url], cancel)?;
+    let sums_out = run_curl(
+        &[
+            "-fsSL",
+            "--max-time",
+            "10",
+            "-A",
+            "disk-explorer",
+            &sums_url,
+        ],
+        cancel,
+    )?;
     if !sums_out.status.success() {
         return Err(format!(
             "SHA256SUMS introuvable pour {} ({})",
@@ -321,12 +362,24 @@ fn download_verified(
     let dest_str = dest.to_str().ok_or("chemin destination invalide")?;
 
     for asset in assets {
-        if !sums.lines().any(|l| l.split_whitespace().nth(1) == Some(asset.as_str())) {
+        if !sums
+            .lines()
+            .any(|l| l.split_whitespace().nth(1) == Some(asset.as_str()))
+        {
             continue;
         }
         let bin_url = format!("{}/releases/download/{}/{}", base_url, tag, asset);
         let bin_out = run_curl(
-            &["-fsSL", "--max-time", "120", "-A", "disk-explorer", "-o", dest_str, &bin_url],
+            &[
+                "-fsSL",
+                "--max-time",
+                "120",
+                "-A",
+                "disk-explorer",
+                "-o",
+                dest_str,
+                &bin_url,
+            ],
             cancel,
         )?;
         if !bin_out.status.success() {
@@ -347,7 +400,11 @@ fn download_verified(
         }
         fs::remove_file(dest).map_err(|e| e.to_string())?;
     }
-    Err(format!("la release {} ne contient aucun binaire utilisable ici ({})", tag, assets.join(", ")))
+    Err(format!(
+        "la release {} ne contient aucun binaire utilisable ici ({})",
+        tag,
+        assets.join(", ")
+    ))
 }
 
 pub fn self_update(tag: &str) -> Result<(), String> {
@@ -359,7 +416,10 @@ pub fn self_update(tag: &str) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
         return Err(e.to_string());
     }
-    eprintln!("Mise à jour installée : relancez disk-explorer pour utiliser {}", tag);
+    eprintln!(
+        "Mise à jour installée : relancez disk-explorer pour utiliser {}",
+        tag
+    );
     Ok(())
 }
 
@@ -391,8 +451,12 @@ pub fn update_available(current: &str) -> Option<String> {
 }
 
 pub fn can_self_update() -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
-    let Some(dir) = exe.parent() else { return false };
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
     let probe = dir.join(format!(".disk-explorer-write-test-{}", std::process::id()));
     match fs::File::create(&probe) {
         Ok(_) => {
@@ -425,7 +489,12 @@ pub fn exe_dir() -> Result<PathBuf, String> {
 
 /// Download and verify the release into `dir` (the running executable's
 /// directory, so that `install` is a same-filesystem rename).
-pub fn prefetch(base_url: &str, tag: &str, dir: &Path, cancel: &AtomicBool) -> Result<PathBuf, String> {
+pub fn prefetch(
+    base_url: &str,
+    tag: &str,
+    dir: &Path,
+    cancel: &AtomicBool,
+) -> Result<PathBuf, String> {
     let tmp = dir.join(format!(
         "disk-explorer-{}-{}.tmp",
         std::process::id(),
@@ -463,7 +532,10 @@ fn beside(exe: &Path, suffix: &str) -> PathBuf {
 pub fn rollback(exe: &Path) -> Result<(String, PathBuf), String> {
     let backup = beside(exe, BACKUP_SUFFIX);
     if !fs::symlink_metadata(&backup).is_ok_and(|m| m.is_file()) {
-        return Err(format!("aucune version Go sauvegardée ({} introuvable)", backup.display()));
+        return Err(format!(
+            "aucune version Go sauvegardée ({} introuvable)",
+            backup.display()
+        ));
     }
     let version = run_cancellable(
         Command::new(&backup).arg("-version"),

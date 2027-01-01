@@ -137,10 +137,20 @@ pub enum NcduError {
 impl std::fmt::Display for NcduError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            NcduError::TruncatedEmpty => write!(f, "import ncdu : export ncdu tronqué : entrée vide"),
-            NcduError::TruncatedAt(off) => write!(f, "import ncdu : export ncdu tronqué (fin des données à l'octet {})", off),
+            NcduError::TruncatedEmpty => {
+                write!(f, "import ncdu : export ncdu tronqué : entrée vide")
+            }
+            NcduError::TruncatedAt(off) => write!(
+                f,
+                "import ncdu : export ncdu tronqué (fin des données à l'octet {})",
+                off
+            ),
             NcduError::UnsupportedVersion(m) => {
-                write!(f, "import ncdu : version de format ncdu non prise en charge : {}", m)
+                write!(
+                    f,
+                    "import ncdu : version de format ncdu non prise en charge : {}",
+                    m
+                )
             }
             NcduError::Format(m) => write!(f, "import ncdu : export ncdu invalide : {}", m),
             NcduError::Io(e) => write!(f, "import ncdu : {}", e),
@@ -157,7 +167,12 @@ struct JsonScanner<R: Read> {
 
 impl<R: Read> JsonScanner<R> {
     fn new(r: BufReader<R>) -> Self {
-        Self { r, peeked: None, pos: 0, last_complete_pos: 0 }
+        Self {
+            r,
+            peeked: None,
+            pos: 0,
+            last_complete_pos: 0,
+        }
     }
 
     fn next_byte(&mut self) -> Result<Option<u8>, NcduError> {
@@ -228,19 +243,17 @@ impl<R: Read> JsonScanner<R> {
         self.expect_byte(b'"', "chaîne")?;
         let mut out = String::new();
         loop {
-            let b = self
-                .next_byte()?
-                .ok_or_else(|| self.eof_err())?;
+            let b = self.next_byte()?.ok_or_else(|| self.eof_err())?;
             if b == b'"' {
                 return Ok(out);
             }
             if b < 0x20 {
-                return Err(NcduError::Format("caractère de contrôle dans une chaîne".to_string()));
+                return Err(NcduError::Format(
+                    "caractère de contrôle dans une chaîne".to_string(),
+                ));
             }
             if b == b'\\' {
-                let esc = self
-                    .next_byte()?
-                    .ok_or_else(|| self.eof_err())?;
+                let esc = self.next_byte()?.ok_or_else(|| self.eof_err())?;
                 match esc {
                     b'"' => out.push('"'),
                     b'\\' => out.push('\\'),
@@ -266,7 +279,9 @@ impl<R: Read> JsonScanner<R> {
                                         continue;
                                     }
                                 }
-                                return Err(NcduError::Format("paire de substitution invalide".to_string()));
+                                return Err(NcduError::Format(
+                                    "paire de substitution invalide".to_string(),
+                                ));
                             }
                             out.push('\u{FFFD}');
                         } else if (0xdc00..=0xdfff).contains(&code) {
@@ -275,7 +290,11 @@ impl<R: Read> JsonScanner<R> {
                             out.push(char::from_u32(code as u32).unwrap_or('\u{FFFD}'));
                         }
                     }
-                    _ => return Err(NcduError::Format("séquence d'échappement invalide".to_string())),
+                    _ => {
+                        return Err(NcduError::Format(
+                            "séquence d'échappement invalide".to_string(),
+                        ))
+                    }
                 }
             } else if b < 0x80 {
                 out.push(b as char);
@@ -293,9 +312,7 @@ impl<R: Read> JsonScanner<R> {
                     continue;
                 };
                 for _ in 1..need {
-                    let nb = self
-                        .next_byte()?
-                        .ok_or_else(|| self.eof_err())?;
+                    let nb = self.next_byte()?.ok_or_else(|| self.eof_err())?;
                     bytes.push(nb);
                 }
                 match std::str::from_utf8(&bytes) {
@@ -309,9 +326,7 @@ impl<R: Read> JsonScanner<R> {
     fn read_hex4(&mut self) -> Result<u16, NcduError> {
         let mut val = 0u16;
         for _ in 0..4 {
-            let b = self
-                .next_byte()?
-                .ok_or_else(|| self.eof_err())?;
+            let b = self.next_byte()?.ok_or_else(|| self.eof_err())?;
             let d = match b {
                 b'0'..=b'9' => (b - b'0') as u16,
                 b'a'..=b'f' => (b - b'a' + 10) as u16,
@@ -325,9 +340,7 @@ impl<R: Read> JsonScanner<R> {
 
     fn read_number_str(&mut self) -> Result<String, NcduError> {
         let mut s = String::new();
-        let first = self
-            .skip_ws()?
-            .ok_or_else(|| self.eof_err())?;
+        let first = self.skip_ws()?.ok_or_else(|| self.eof_err())?;
         if !(first == b'-' || first.is_ascii_digit()) {
             return Err(NcduError::Format(format!(
                 "nombre attendu, reçu '{}'",
@@ -361,7 +374,10 @@ impl<R: Read> JsonScanner<R> {
                 self.expect_literal(b"false")?;
                 Ok(false)
             }
-            Some(b) => Err(NcduError::Format(format!("booléen attendu, reçu '{}'", b as char))),
+            Some(b) => Err(NcduError::Format(format!(
+                "booléen attendu, reçu '{}'",
+                b as char
+            ))),
             None => Err(self.eof_err()),
         }
     }
@@ -434,7 +450,10 @@ impl<R: Read> JsonScanner<R> {
                     }
                 }
             }
-            Some(b) => Err(NcduError::Format(format!("valeur JSON invalide '{}'", b as char))),
+            Some(b) => Err(NcduError::Format(format!(
+                "valeur JSON invalide '{}'",
+                b as char
+            ))),
             None => Err(self.eof_err()),
         }
     }
@@ -512,13 +531,19 @@ impl RawInfo {
             return Err(NcduError::Format("entrée sans nom".to_string()));
         }
         if self.dsize < 0 {
-            return Err(NcduError::Format(format!("taille négative pour {:?}", self.name)));
+            return Err(NcduError::Format(format!(
+                "taille négative pour {:?}",
+                self.name
+            )));
         }
         if self.name.as_bytes().contains(&0) {
             return Err(NcduError::Format(format!("nom invalide {:?}", self.name)));
         }
         if !is_root && (self.name == "." || self.name == ".." || self.name.contains('/')) {
-            return Err(NcduError::Format(format!("nom d'entrée invalide {:?}", self.name)));
+            return Err(NcduError::Format(format!(
+                "nom d'entrée invalide {:?}",
+                self.name
+            )));
         }
         Ok(())
     }
@@ -800,9 +825,7 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
                                             "dossier exclu mal formé".to_string(),
                                         ))
                                     }
-                                    None => {
-                                        return Err(sc.eof_err())
-                                    }
+                                    None => return Err(sc.eof_err()),
                                 }
                             }
                         }
@@ -812,7 +835,8 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
                     let parent_id = top.node;
                     let parent_dev = top.dev;
                     let dev = info.dev.unwrap_or(parent_dev);
-                    let cid = arena.alloc_node(0, info.name.as_bytes(), parent_id, is_dir, info.mtime);
+                    let cid =
+                        arena.alloc_node(0, info.name.as_bytes(), parent_id, is_dir, info.mtime);
                     if info.read_error {
                         arena.nodes[cid.idx()].flags |= FLAG_UNREADABLE;
                     }
@@ -839,16 +863,18 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
                         arena.nodes[cid.idx()].file_count = 1;
                         if info.hlnkc || info.nlink > 1 {
                             arena.nodes[cid.idx()].flags |= FLAG_HARDLINK;
-                            if info.ino != 0 {
-                                if !seen.insert((dev, info.ino)) {
-                                    sz = 0;
-                                }
+                            if info.ino != 0 && !seen.insert((dev, info.ino)) {
+                                sz = 0;
                             }
                         }
                         arena.nodes[cid.idx()].size = sz;
                     }
                 }
-                Some(_) => return Err(NcduError::Format("séparateur attendu dans un dossier".to_string())),
+                Some(_) => {
+                    return Err(NcduError::Format(
+                        "séparateur attendu dans un dossier".to_string(),
+                    ))
+                }
                 None => return Err(sc.eof_err()),
             }
         }

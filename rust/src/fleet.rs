@@ -11,6 +11,9 @@ use crate::{
     EXIT_USAGE,
 };
 
+/// One fleet slot: (source, error), filled by exactly one worker.
+type FleetSlot = Option<(Option<Source>, Option<String>)>;
+
 struct FleetRow {
     target: Target,
     src: Option<Source>,
@@ -46,8 +49,7 @@ pub fn run_fleet(cfg: &Config) -> u8 {
     };
 
     let n = targets.len();
-    let results: Arc<Mutex<Vec<Option<(Option<Source>, Option<String>)>>>> =
-        Arc::new(Mutex::new((0..n).map(|_| None).collect()));
+    let results: Arc<Mutex<Vec<FleetSlot>>> = Arc::new(Mutex::new((0..n).map(|_| None).collect()));
     let next_idx = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let workers = cfg.ssh_jobs.min(n).max(1);
 
@@ -86,7 +88,9 @@ pub fn run_fleet(cfg: &Config) -> u8 {
     let mut locked = results.lock().unwrap();
     let mut rows: Vec<FleetRow> = Vec::with_capacity(n);
     for (idx, target) in targets.into_iter().enumerate() {
-        let (src, err) = locked[idx].take().unwrap_or((None, Some("interrompu".to_string())));
+        let (src, err) = locked[idx]
+            .take()
+            .unwrap_or((None, Some("interrompu".to_string())));
         rows.push(FleetRow { target, src, err });
     }
     drop(locked);
@@ -152,8 +156,11 @@ fn biggest_child(src: &Source) -> String {
         if !c.is_dir() {
             continue;
         }
-        if best.as_ref().map_or(true, |(sz, _)| c.size > *sz) {
-            best = Some((c.size, clean(&String::from_utf8_lossy(tree.name_bytes(cid))).into_owned()));
+        if best.as_ref().is_none_or(|(sz, _)| c.size > *sz) {
+            best = Some((
+                c.size,
+                clean(&String::from_utf8_lossy(tree.name_bytes(cid))).into_owned(),
+            ));
         }
     }
     match best {
@@ -260,7 +267,12 @@ fn fleet_table<W: Write>(w: &mut W, rows: &[FleetRow]) -> io::Result<()> {
             fmt_datetime_short(prev.time_sec)
         )?;
         for g in growth {
-            writeln!(w, "  {:>10}  {}", format!("+{}", format_size(g.delta)), clean(&String::from_utf8_lossy(&g.path)))?;
+            writeln!(
+                w,
+                "  {:>10}  {}",
+                format!("+{}", format_size(g.delta)),
+                clean(&String::from_utf8_lossy(&g.path))
+            )?;
         }
     }
     Ok(())
@@ -289,12 +301,18 @@ fn fleet_json<W: Write>(w: &mut W, rows: &[FleetRow], cfg: &Config) -> io::Resul
     for (idx, r) in rows.iter().enumerate() {
         writeln!(w, "  {{")?;
         let mut fields: Vec<String> = Vec::new();
-        fields.push(format!("    \"target\": {}", json_escape_str(&r.target.display())));
+        fields.push(format!(
+            "    \"target\": {}",
+            json_escape_str(&r.target.display())
+        ));
         if let Some(err) = &r.err {
             fields.push(format!("    \"error\": {}", json_escape_str(err)));
         } else if let Some(src) = &r.src {
             if !src.platform.is_empty() {
-                fields.push(format!("    \"platform\": {}", json_escape_str(&src.platform)));
+                fields.push(format!(
+                    "    \"platform\": {}",
+                    json_escape_str(&src.platform)
+                ));
             }
             let growth = src
                 .hist

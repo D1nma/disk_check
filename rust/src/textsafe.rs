@@ -17,7 +17,7 @@ pub fn clean_bytes(input: &[u8]) -> Cow<'_, str> {
     let mut i = 0;
     while i < input.len() {
         let b = input[i];
-        if b < 0x20 || b >= 0x7f {
+        if !(0x20..0x7f).contains(&b) {
             break;
         }
         i += 1;
@@ -27,7 +27,10 @@ pub fn clean_bytes(input: &[u8]) -> Cow<'_, str> {
         return Cow::Borrowed(unsafe { std::str::from_utf8_unchecked(input) });
     }
     if let Ok(s) = std::str::from_utf8(input) {
-        if !s[i..].chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f || unsafe_char(c)) {
+        if !s[i..]
+            .chars()
+            .any(|c| (c as u32) < 0x20 || c as u32 == 0x7f || unsafe_char(c))
+        {
             return Cow::Borrowed(s);
         }
     }

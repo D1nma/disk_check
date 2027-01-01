@@ -125,8 +125,7 @@ pub fn write_prom<W: Write>(w: W, tree: &Tree, opts: &PromOptions) -> io::Result
     }
     let mut dirs: Vec<PromDir> = Vec::new();
     let mut seen: HashSet<Vec<u8>> = HashSet::new();
-    let mut stack: Vec<(NodeId, Vec<u8>, usize)> =
-        vec![(tree.root, tree.path_bytes(tree.root), 0)];
+    let mut stack: Vec<(NodeId, Vec<u8>, usize)> = vec![(tree.root, tree.path_bytes(tree.root), 0)];
 
     while let Some((id, path, depth)) = stack.pop() {
         let mut labels = Vec::with_capacity(const_labels.len() + path.len() + 12);

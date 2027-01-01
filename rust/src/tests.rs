@@ -28,7 +28,11 @@ fn test_scan_hardlinks_symlinks_perms() {
     fs::write(no_read.join("hidden.txt"), vec![b'z'; 4096]).unwrap();
     fs::set_permissions(&no_read, fs::Permissions::from_mode(0o000)).unwrap();
 
-    let opts = ScanOptions { same_device: false, excludes: vec![], workers: 2 };
+    let opts = ScanOptions {
+        same_device: false,
+        excludes: vec![],
+        workers: 2,
+    };
     let res = scanner::scan(root.to_str().unwrap().as_bytes(), &opts).unwrap();
     // Cleanup permissions before assertions so temp dir can always be deleted
     fs::set_permissions(&no_read, fs::Permissions::from_mode(0o700)).unwrap();
@@ -40,17 +44,41 @@ fn test_scan_hardlinks_symlinks_perms() {
 
     // Round-trip ncdu export + import
     let mut buf = Vec::new();
-    export_ncdu::write_ncdu(&mut buf, &res.tree, Meta { timestamp: 1700000000, ..Meta::default() }).unwrap();
+    export_ncdu::write_ncdu(
+        &mut buf,
+        &res.tree,
+        Meta {
+            timestamp: 1700000000,
+            ..Meta::default()
+        },
+    )
+    .unwrap();
     let (imp_tree, imp_meta) = export_ncdu::read_ncdu(&buf[..]).unwrap();
     assert_eq!(imp_meta.timestamp, 1700000000);
-    assert_eq!(imp_tree.node(imp_tree.root).size, res.tree.node(res.tree.root).size);
-    assert_eq!(imp_tree.node(imp_tree.root).file_count, res.tree.node(res.tree.root).file_count);
+    assert_eq!(
+        imp_tree.node(imp_tree.root).size,
+        res.tree.node(res.tree.root).size
+    );
+    assert_eq!(
+        imp_tree.node(imp_tree.root).file_count,
+        res.tree.node(res.tree.root).file_count
+    );
 
     // Prometheus export
     let mut prom = Vec::new();
     let mut labels = BTreeMap::new();
     labels.insert("host".to_string(), "testhost".to_string());
-    export_prom::write_prom(&mut prom, &res.tree, &PromOptions { max_depth: 2, min_bytes: -1, labels, timestamp: 1700000000 }).unwrap();
+    export_prom::write_prom(
+        &mut prom,
+        &res.tree,
+        &PromOptions {
+            max_depth: 2,
+            min_bytes: -1,
+            labels,
+            timestamp: 1700000000,
+        },
+    )
+    .unwrap();
     let prom_s = String::from_utf8(prom).unwrap();
     assert!(prom_s.contains("disk_explorer_directory_bytes{host=\"testhost\",path=\""));
     assert!(prom_s.contains("disk_explorer_scan_timestamp_seconds{host=\"testhost\"} 1700000000"));
@@ -75,7 +103,9 @@ fn test_scan_hardlinks_symlinks_perms() {
     assert!(String::from_utf8(out).unwrap().contains("SCAN INCOMPLET"));
     let mut jout = Vec::new();
     display::summary_json(&mut jout, &sdata).unwrap();
-    assert!(String::from_utf8(jout).unwrap().contains("\"incomplete\": true"));
+    assert!(String::from_utf8(jout)
+        .unwrap()
+        .contains("\"incomplete\": true"));
     let mut tout = Vec::new();
     display::tree_view(&mut tout, &res.tree, 3).unwrap();
     assert!(String::from_utf8(tout).unwrap().contains("TREE SIZE VIEW"));
@@ -85,13 +115,27 @@ fn test_scan_hardlinks_symlinks_perms() {
 
 #[test]
 fn test_ncdu_error_cases() {
-    assert!(matches!(export_ncdu::read_ncdu(&b""[..]), Err(NcduError::TruncatedEmpty)));
-    assert!(matches!(export_ncdu::read_ncdu(&b"[1,2,{\"progname\":\"x\"},[{\"name\":\"/\""[..]), Err(NcduError::TruncatedAt(_))));
-    assert!(matches!(export_ncdu::read_ncdu(&b"\xbfncduEX1abc"[..]), Err(NcduError::Format(_))));
-    assert!(matches!(export_ncdu::read_ncdu(&b"[2,0,{},[{\"name\":\"/\"}]]"[..]), Err(NcduError::UnsupportedVersion(_))));
-    assert!(matches!(export_ncdu::read_ncdu(&b"[1,2,{},[{\"name\":\"/\"}]] extra"[..]), Err(NcduError::Format(_))));
+    assert!(matches!(
+        export_ncdu::read_ncdu(&b""[..]),
+        Err(NcduError::TruncatedEmpty)
+    ));
+    assert!(matches!(
+        export_ncdu::read_ncdu(&b"[1,2,{\"progname\":\"x\"},[{\"name\":\"/\""[..]),
+        Err(NcduError::TruncatedAt(_))
+    ));
+    assert!(matches!(
+        export_ncdu::read_ncdu(&b"\xbfncduEX1abc"[..]),
+        Err(NcduError::Format(_))
+    ));
+    assert!(matches!(
+        export_ncdu::read_ncdu(&b"[2,0,{},[{\"name\":\"/\"}]]"[..]),
+        Err(NcduError::UnsupportedVersion(_))
+    ));
+    assert!(matches!(
+        export_ncdu::read_ncdu(&b"[1,2,{},[{\"name\":\"/\"}]] extra"[..]),
+        Err(NcduError::Format(_))
+    ));
 }
-
 
 #[test]
 fn test_reconcile_lines_branches() {
@@ -163,9 +207,15 @@ fn test_snapshot_roundtrip_and_growth() {
     fs::create_dir_all(root.join("logs")).unwrap();
     fs::write(root.join("logs/a.log"), vec![0u8; 2 << 20]).unwrap();
 
-    let opts = ScanOptions { same_device: false, excludes: vec![], workers: 1 };
+    let opts = ScanOptions {
+        same_device: false,
+        excludes: vec![],
+        workers: 1,
+    };
     let r1 = scanner::scan(root.to_str().unwrap().as_bytes(), &opts).unwrap();
-    let store = Store { dir: state.join("snapshots") };
+    let store = Store {
+        dir: state.join("snapshots"),
+    };
     let s1 = Snapshot::from_tree(&r1.tree, root.to_str().unwrap(), "global", 2, 1700000000);
     store.save(&s1).unwrap();
 
@@ -215,7 +265,10 @@ fn snapshot_names_are_quoted_like_go() {
         (r#""nbsp\u00a0""#, "nbsp\u{a0}".as_bytes()),
         (r#""\U000e0001""#, "\u{e0001}".as_bytes()),
         (r#""latin\xe9""#, b"latin\xe9"),
-        (r#""\a\b\f\n\r\t\v\x1b\"\\'""#, b"\x07\x08\x0c\n\r\t\x0b\x1b\"\\'"),
+        (
+            r#""\a\b\f\n\r\t\v\x1b\"\\'""#,
+            b"\x07\x08\x0c\n\r\t\x0b\x1b\"\\'",
+        ),
     ] {
         assert_eq!(go_unquote(go).as_deref(), Some(name), "{}", go);
         assert_eq!(go_unquote(&go_quote(name)).as_deref(), Some(name), "{}", go);
@@ -223,12 +276,24 @@ fn snapshot_names_are_quoted_like_go() {
     // Raw in Go too; {:?} would write \u{301}, which Go refuses.
     assert_eq!(go_quote("e\u{301}".as_bytes()), "\"e\u{301}\"");
     assert_eq!(go_quote(b"\n\xe9\""), r#""\x0a\xe9\"""#);
-    for bad in ["", "\"", "abc", r#""\""#, r#""\u{301}""#, r#""\x4""#, r#""\xé""#, r#""\ud800""#, r#""\é""#] {
+    for bad in [
+        "",
+        "\"",
+        "abc",
+        r#""\""#,
+        r#""\u{301}""#,
+        r#""\x4""#,
+        r#""\xé""#,
+        r#""\ud800""#,
+        r#""\é""#,
+    ] {
         assert_eq!(go_unquote(bad), None, "{}", bad);
     }
 
     let state = temp_dir("snap_names");
-    let store = Store { dir: state.join("new/snapshots") };
+    let store = Store {
+        dir: state.join("new/snapshots"),
+    };
     let name = b"d/\xe9 \"x\"\n\x1b".to_vec();
     let snap = Snapshot {
         id: "/srv/e\u{301}".into(),
@@ -243,9 +308,17 @@ fn snapshot_names_are_quoted_like_go() {
     assert_eq!((back.id, back.sizes), (snap.id, snap.sizes));
     // Same permissions as Go: names are private.
     let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    let dir = fs::read_dir(&store.dir).unwrap().next().unwrap().unwrap().path();
+    let dir = fs::read_dir(&store.dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
     let file = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
-    assert_eq!((mode(&store.dir), mode(&dir), mode(&file)), (0o700, 0o700, 0o600));
+    assert_eq!(
+        (mode(&store.dir), mode(&dir), mode(&file)),
+        (0o700, 0o700, 0o600)
+    );
     let _ = fs::remove_dir_all(&state);
 }
 
@@ -264,7 +337,11 @@ fn rollback_restores_go_or_changes_nothing() {
 
     // No backup, or one that does not start: Rust stays, no hold file.
     assert!(rollback(&exe).is_err());
-    for bad in ["#!/bin/sh\nexit 1\n", "#!/no/such/loader\n", "#!/bin/sh\necho other\n"] {
+    for bad in [
+        "#!/bin/sh\nexit 1\n",
+        "#!/no/such/loader\n",
+        "#!/bin/sh\necho other\n",
+    ] {
         script(&backup, bad);
         assert!(rollback(&exe).is_err(), "{}", bad);
         assert!(backup.exists());
@@ -274,7 +351,10 @@ fn rollback_restores_go_or_changes_nothing() {
 
     let go = "#!/bin/sh\necho disk-explorer v3.0.0\n";
     script(&backup, go);
-    assert_eq!(rollback(&exe).unwrap(), ("disk-explorer v3.0.0".to_string(), hold.clone()));
+    assert_eq!(
+        rollback(&exe).unwrap(),
+        ("disk-explorer v3.0.0".to_string(), hold.clone())
+    );
     assert_eq!(fs::read_to_string(&exe).unwrap(), go);
     assert!(hold.exists() && !backup.exists());
 
@@ -295,7 +375,12 @@ fn updater_never_installs_the_go_asset() {
     let root = temp_dir("asset");
     let rel = root.join("releases/download/v9.9.9");
     fs::create_dir_all(&rel).unwrap();
-    let sum = |b: &[u8]| -> String { Sha256::digest(b).iter().map(|x| format!("{:02x}", x)).collect() };
+    let sum = |b: &[u8]| -> String {
+        Sha256::digest(b)
+            .iter()
+            .map(|x| format!("{:02x}", x))
+            .collect()
+    };
     let go_line = format!("{}  disk-explorer-linux-amd64\n", sum(b"go"));
     fs::write(rel.join("disk-explorer-linux-amd64"), b"go").unwrap();
     fs::write(rel.join("SHA256SUMS"), &go_line).unwrap();
@@ -325,8 +410,14 @@ fn glibc_banner_parsing() {
     use crate::updater::parse_glibc_banner;
     assert_eq!(parse_glibc_banner(DEBIAN_11), Some((2, 31)));
     // Arch / CachyOS, and a development snapshot.
-    assert_eq!(parse_glibc_banner(b"GNU C Library (GNU libc) stable release version 2.42.\n"), Some((2, 42)));
-    assert_eq!(parse_glibc_banner(b"GNU C Library (GNU libc) development release version 2.43.9000.\n"), Some((2, 43)));
+    assert_eq!(
+        parse_glibc_banner(b"GNU C Library (GNU libc) stable release version 2.42.\n"),
+        Some((2, 42))
+    );
+    assert_eq!(
+        parse_glibc_banner(b"GNU C Library (GNU libc) development release version 2.43.9000.\n"),
+        Some((2, 43))
+    );
     for unknown in [
         &b""[..],
         b"musl libc (x86_64)\nVersion 1.2.5\n",
@@ -337,7 +428,12 @@ fn glibc_banner_parsing() {
         b"GNU C Library (\xff) stable release version 2.36.",
         b"GNU C Library (x) stable release version 99999999999.1.",
     ] {
-        assert_eq!(parse_glibc_banner(unknown), None, "{:?}", String::from_utf8_lossy(unknown));
+        assert_eq!(
+            parse_glibc_banner(unknown),
+            None,
+            "{:?}",
+            String::from_utf8_lossy(unknown)
+        );
     }
 }
 
@@ -349,14 +445,26 @@ fn glibc_detection_by_system() {
     let root = temp_dir("libc");
     let sys = |name: &str, dirs: &[&str]| {
         let r = root.join(name);
-        dirs.iter().for_each(|d| fs::create_dir_all(r.join(d)).unwrap());
+        dirs.iter()
+            .for_each(|d| fs::create_dir_all(r.join(d)).unwrap());
         r
     };
 
-    let deb = sys("debian", &["lib64", "lib/x86_64-linux-gnu", "lib/aarch64-linux-gnu"]);
+    let deb = sys(
+        "debian",
+        &["lib64", "lib/x86_64-linux-gnu", "lib/aarch64-linux-gnu"],
+    );
     for (link, dir, ld) in [
-        ("lib64/ld-linux-x86-64.so.2", "lib/x86_64-linux-gnu", "ld-2.31.so"),
-        ("lib/ld-linux-aarch64.so.1", "lib/aarch64-linux-gnu", "ld-2.31.so"),
+        (
+            "lib64/ld-linux-x86-64.so.2",
+            "lib/x86_64-linux-gnu",
+            "ld-2.31.so",
+        ),
+        (
+            "lib/ld-linux-aarch64.so.1",
+            "lib/aarch64-linux-gnu",
+            "ld-2.31.so",
+        ),
     ] {
         fs::write(deb.join(dir).join(ld), b"ld").unwrap();
         fs::write(deb.join(dir).join("libc-2.31.so"), DEBIAN_11).unwrap();
@@ -371,7 +479,11 @@ fn glibc_detection_by_system() {
     let arch = sys("arch", &["usr/lib"]);
     symlink("usr/lib", arch.join("lib64")).unwrap();
     fs::write(arch.join("usr/lib/ld-linux-x86-64.so.2"), b"ld").unwrap();
-    fs::write(arch.join("usr/lib/libc.so.6"), b"GNU C Library (GNU libc) stable release version 2.42.\n").unwrap();
+    fs::write(
+        arch.join("usr/lib/libc.so.6"),
+        b"GNU C Library (GNU libc) stable release version 2.42.\n",
+    )
+    .unwrap();
     assert_eq!(detect_glibc(&arch, "amd64"), Some((2, 42)));
 
     let alpine = sys("alpine", &["lib"]);
@@ -392,15 +504,33 @@ fn glibc_detection_by_system() {
 fn update_candidates_by_glibc() {
     use crate::updater::{asset_candidates, MIN_GLIBC};
     let musl = vec!["disk-explorer-rust-linux-amd64".to_string()];
-    let both = vec!["disk-explorer-rust-linux-amd64-gnu".to_string(), musl[0].clone()];
+    let both = vec![
+        "disk-explorer-rust-linux-amd64-gnu".to_string(),
+        musl[0].clone(),
+    ];
     let (major, minor) = MIN_GLIBC;
     assert_eq!(asset_candidates("linux", "amd64", Some(MIN_GLIBC)), both);
-    assert_eq!(asset_candidates("linux", "amd64", Some((major, minor + 9))), both);
-    assert_eq!(asset_candidates("linux", "amd64", Some((major + 1, 0))), both);
-    assert_eq!(asset_candidates("linux", "amd64", Some((major, minor - 1))), musl);
+    assert_eq!(
+        asset_candidates("linux", "amd64", Some((major, minor + 9))),
+        both
+    );
+    assert_eq!(
+        asset_candidates("linux", "amd64", Some((major + 1, 0))),
+        both
+    );
+    assert_eq!(
+        asset_candidates("linux", "amd64", Some((major, minor - 1))),
+        musl
+    );
     assert_eq!(asset_candidates("linux", "amd64", None), musl);
-    assert_eq!(asset_candidates("linux", "riscv64", Some(MIN_GLIBC)), ["disk-explorer-rust-linux-riscv64"]);
-    assert_eq!(asset_candidates("darwin", "arm64", Some(MIN_GLIBC)), ["disk-explorer-rust-darwin-arm64"]);
+    assert_eq!(
+        asset_candidates("linux", "riscv64", Some(MIN_GLIBC)),
+        ["disk-explorer-rust-linux-riscv64"]
+    );
+    assert_eq!(
+        asset_candidates("darwin", "arm64", Some(MIN_GLIBC)),
+        ["disk-explorer-rust-darwin-arm64"]
+    );
 }
 
 #[test]
@@ -417,7 +547,10 @@ fn update_picks_glibc_and_falls_back_to_musl() {
         let mut sums = String::new();
         for (suffix, body) in assets {
             let name = format!("disk-explorer-rust-linux-amd64{}", suffix);
-            let hex: String = Sha256::digest(body.as_bytes()).iter().map(|b| format!("{:02x}", b)).collect();
+            let hex: String = Sha256::digest(body.as_bytes())
+                .iter()
+                .map(|b| format!("{:02x}", b))
+                .collect();
             sums += &format!("{}  {}\n", hex, name);
             fs::write(rel.join(name), body).unwrap();
         }
@@ -436,7 +569,11 @@ fn update_picks_glibc_and_falls_back_to_musl() {
     assert_eq!(fetch(None).unwrap(), "musl");
 
     // Does not start (missing library, wrong loader), or is another release.
-    for bad in ["#!/bin/sh\nexit 127\n", "#!/no/such/loader\n", "#!/bin/sh\necho disk-explorer v1.0.0\n"] {
+    for bad in [
+        "#!/bin/sh\nexit 127\n",
+        "#!/no/such/loader\n",
+        "#!/bin/sh\necho disk-explorer v1.0.0\n",
+    ] {
         publish(&[("-gnu", bad), ("", "musl")]);
         assert_eq!(fetch(Some(MIN_GLIBC)).unwrap(), "musl", "{}", bad);
     }
@@ -447,7 +584,11 @@ fn update_picks_glibc_and_falls_back_to_musl() {
     // A tampered glibc binary is an error: neither run nor replaced by musl.
     publish(&[("-gnu", good), ("", "musl")]);
     let ran = root.join("ran");
-    fs::write(rel.join("disk-explorer-rust-linux-amd64-gnu"), format!("#!/bin/sh\ntouch {}\n", ran.display())).unwrap();
+    fs::write(
+        rel.join("disk-explorer-rust-linux-amd64-gnu"),
+        format!("#!/bin/sh\ntouch {}\n", ran.display()),
+    )
+    .unwrap();
     assert!(fetch(Some(MIN_GLIBC)).unwrap_err().contains("SHA256"));
     assert!(!ran.exists() && !dest.exists());
 

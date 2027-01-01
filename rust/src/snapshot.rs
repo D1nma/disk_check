@@ -131,7 +131,7 @@ impl Snapshot {
                 break;
             }
         }
-        res.sort_by(|a, b| b.delta.cmp(&a.delta));
+        res.sort_by_key(|g| std::cmp::Reverse(g.delta));
         res.truncate(limit);
         res
     }
@@ -218,18 +218,30 @@ impl Store {
     pub fn save(&self, s: &Snapshot) -> io::Result<()> {
         let dir = self.key_dir(&s.id, &s.mode);
         // Private, like Go: a snapshot lists the names found by the scan.
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
         let ts = now_unix_nanos();
         let dest = dir.join(format!("{}.snap.gz", ts));
         let tmp = dir.join(format!(".tmp-{}-{}", std::process::id(), ts));
         let res = (|| -> io::Result<()> {
-            let f = File::options().write(true).create_new(true).mode(0o600).open(&tmp)?;
+            let f = File::options()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)?;
             let enc = GzEncoder::new(f, Compression::default());
             let mut bw = BufWriter::new(enc);
             writeln!(
                 bw,
                 "{}\t{}\t{}\t{}\t{}\t{}",
-                MAGIC, s.time_sec, s.mode, s.entries, s.size, go_quote(s.id.as_bytes())
+                MAGIC,
+                s.time_sec,
+                s.mode,
+                s.entries,
+                s.size,
+                go_quote(s.id.as_bytes())
             )?;
             for (p, &sz) in &s.sizes {
                 writeln!(bw, "{}\t{}", sz, go_quote(p))?;
@@ -258,9 +270,15 @@ fn read_snapshot_file(path: &Path) -> io::Result<Snapshot> {
     let mut br = BufReader::new(dec);
     let mut header = String::new();
     br.read_line(&mut header)?;
-    let parts: Vec<&str> = header.trim_end_matches(&['\r', '\n'][..]).split('\t').collect();
+    let parts: Vec<&str> = header
+        .trim_end_matches(&['\r', '\n'][..])
+        .split('\t')
+        .collect();
     if parts.len() < 6 || parts[0] != MAGIC {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "en-tête invalide"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "en-tête invalide",
+        ));
     }
     let time_sec: i64 = parts[1]
         .parse()

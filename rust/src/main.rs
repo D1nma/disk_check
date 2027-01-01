@@ -3,17 +3,17 @@ mod display;
 mod export_ncdu;
 mod export_prom;
 mod fleet;
+mod live;
 mod reconcile;
 mod remote;
 mod scanner;
 mod snapshot;
-mod textsafe;
-mod timeutil;
-mod live;
-mod tui;
-mod updater;
 #[cfg(test)]
 mod tests;
+mod textsafe;
+mod timeutil;
+mod tui;
+mod updater;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
@@ -79,27 +79,69 @@ fn print_usage() {
     let mut err = io::stderr().lock();
     let _ = writeln!(err, "Usage of disk-explorer:");
     let _ = writeln!(err, "  -exclude string      Chemin à ignorer (répétable)");
-    let _ = writeln!(err, "  -export string       Écrit le scan au format JSON de ncdu (- = sortie standard)");
-    let _ = writeln!(err, "  -import string       Lit un export JSON (ncdu ou disk-explorer, - = entrée standard)");
-    let _ = writeln!(err, "  -json                Résumé au format JSON sur la sortie standard");
-    let _ = writeln!(err, "  -mode string         global ou partition (default \"global\")");
+    let _ = writeln!(
+        err,
+        "  -export string       Écrit le scan au format JSON de ncdu (- = sortie standard)"
+    );
+    let _ = writeln!(
+        err,
+        "  -import string       Lit un export JSON (ncdu ou disk-explorer, - = entrée standard)"
+    );
+    let _ = writeln!(
+        err,
+        "  -json                Résumé au format JSON sur la sortie standard"
+    );
+    let _ = writeln!(
+        err,
+        "  -mode string         global ou partition (default \"global\")"
+    );
     let _ = writeln!(err, "  -no-snapshot         N'enregistre pas d'instantané");
     let _ = writeln!(err, "  -prom string         Écrit des métriques Prometheus");
-    let _ = writeln!(err, "  -prom-depth int      Profondeur des dossiers exportés par --prom (default 2)");
+    let _ = writeln!(
+        err,
+        "  -prom-depth int      Profondeur des dossiers exportés par --prom (default 2)"
+    );
     let _ = writeln!(err, "  -read-only           TUI : interdit la suppression");
-    let _ = writeln!(err, "  -report              Écrit le résumé dans un fichier et quitte");
-    let _ = writeln!(err, "  -report-dir string   Dossier de sortie pour --report (default \".\")");
+    let _ = writeln!(
+        err,
+        "  -report              Écrit le résumé dans un fichier et quitte"
+    );
+    let _ = writeln!(
+        err,
+        "  -report-dir string   Dossier de sortie pour --report (default \".\")"
+    );
     let _ = writeln!(err, "  -rollback            Remet la version Go sauvegardée à côté de l'exécutable, puis quitte");
-    let _ = writeln!(err, "  -scan-workers int    Workers de scan max (0 = automatique, 1-64)");
+    let _ = writeln!(
+        err,
+        "  -scan-workers int    Workers de scan max (0 = automatique, 1-64)"
+    );
     let _ = writeln!(err, "  -summary             Affiche un résumé et quitte");
-    let _ = writeln!(err, "  -top int             Nombre d'entrées dans --summary/--report/--json (default 20)");
-    let _ = writeln!(err, "  -tree                Affiche l'arborescence et quitte");
-    let _ = writeln!(err, "  -tree-depth int      Profondeur max pour --tree (default 3)");
-    let _ = writeln!(err, "  -update              Télécharge et installe la dernière version, puis quitte");
+    let _ = writeln!(
+        err,
+        "  -top int             Nombre d'entrées dans --summary/--report/--json (default 20)"
+    );
+    let _ = writeln!(
+        err,
+        "  -tree                Affiche l'arborescence et quitte"
+    );
+    let _ = writeln!(
+        err,
+        "  -tree-depth int      Profondeur max pour --tree (default 3)"
+    );
+    let _ = writeln!(
+        err,
+        "  -update              Télécharge et installe la dernière version, puis quitte"
+    );
     let _ = writeln!(err, "  -version             Affiche la version et quitte");
-    let _ = writeln!(err, "  -why                 Explique l'écart entre df et le contenu réel");
+    let _ = writeln!(
+        err,
+        "  -why                 Explique l'écart entre df et le contenu réel"
+    );
 }
 
+// Config is large and ParseOutcome is built once per run: boxing the Ok
+// variant would ripple through every caller for no measurable gain.
+#[allow(clippy::large_enum_variant)]
 enum ParseOutcome {
     Ok(Config),
     Help,
@@ -147,10 +189,11 @@ fn parse_args(args: &[std::ffi::OsString]) -> ParseOutcome {
         } else {
             &raw[1..]
         };
-        let (name_b, eq_val): (&[u8], Option<&[u8]>) = match stripped.iter().position(|&b| b == b'=') {
-            Some(pos) => (&stripped[..pos], Some(&stripped[pos + 1..])),
-            None => (stripped, None),
-        };
+        let (name_b, eq_val): (&[u8], Option<&[u8]>) =
+            match stripped.iter().position(|&b| b == b'=') {
+                Some(pos) => (&stripped[..pos], Some(&stripped[pos + 1..])),
+                None => (stripped, None),
+            };
         let name = String::from_utf8_lossy(name_b);
 
         if name == "h" || name == "help" {
@@ -232,7 +275,9 @@ fn parse_args(args: &[std::ffi::OsString]) -> ParseOutcome {
             "exclude" => match next_val(&mut i, eq_val) {
                 Ok(v) => {
                     if v.is_empty() {
-                        return ParseOutcome::Err("le chemin à exclure ne peut pas être vide".to_string());
+                        return ParseOutcome::Err(
+                            "le chemin à exclure ne peut pas être vide".to_string(),
+                        );
                     }
                     cfg.excludes.push(v);
                 }
@@ -294,37 +339,77 @@ fn parse_args(args: &[std::ffi::OsString]) -> ParseOutcome {
                 Err(e) => return ParseOutcome::Err(e),
             },
             "tree-depth" => match next_val(&mut i, eq_val) {
-                Ok(v) => match std::str::from_utf8(&v).ok().and_then(|s| s.parse::<i64>().ok()) {
+                Ok(v) => match std::str::from_utf8(&v)
+                    .ok()
+                    .and_then(|s| s.parse::<i64>().ok())
+                {
                     Some(n) => tree_depth_i64 = n,
-                    None => return ParseOutcome::Err(format!("invalid value {:?} for flag -tree-depth", String::from_utf8_lossy(&v))),
+                    None => {
+                        return ParseOutcome::Err(format!(
+                            "invalid value {:?} for flag -tree-depth",
+                            String::from_utf8_lossy(&v)
+                        ))
+                    }
                 },
                 Err(e) => return ParseOutcome::Err(e),
             },
             "top" => match next_val(&mut i, eq_val) {
-                Ok(v) => match std::str::from_utf8(&v).ok().and_then(|s| s.parse::<i64>().ok()) {
+                Ok(v) => match std::str::from_utf8(&v)
+                    .ok()
+                    .and_then(|s| s.parse::<i64>().ok())
+                {
                     Some(n) => top_i64 = n,
-                    None => return ParseOutcome::Err(format!("invalid value {:?} for flag -top", String::from_utf8_lossy(&v))),
+                    None => {
+                        return ParseOutcome::Err(format!(
+                            "invalid value {:?} for flag -top",
+                            String::from_utf8_lossy(&v)
+                        ))
+                    }
                 },
                 Err(e) => return ParseOutcome::Err(e),
             },
             "scan-workers" => match next_val(&mut i, eq_val) {
-                Ok(v) => match std::str::from_utf8(&v).ok().and_then(|s| s.parse::<i64>().ok()) {
+                Ok(v) => match std::str::from_utf8(&v)
+                    .ok()
+                    .and_then(|s| s.parse::<i64>().ok())
+                {
                     Some(n) => workers_i64 = n,
-                    None => return ParseOutcome::Err(format!("invalid value {:?} for flag -scan-workers", String::from_utf8_lossy(&v))),
+                    None => {
+                        return ParseOutcome::Err(format!(
+                            "invalid value {:?} for flag -scan-workers",
+                            String::from_utf8_lossy(&v)
+                        ))
+                    }
                 },
                 Err(e) => return ParseOutcome::Err(e),
             },
             "prom-depth" => match next_val(&mut i, eq_val) {
-                Ok(v) => match std::str::from_utf8(&v).ok().and_then(|s| s.parse::<i64>().ok()) {
+                Ok(v) => match std::str::from_utf8(&v)
+                    .ok()
+                    .and_then(|s| s.parse::<i64>().ok())
+                {
                     Some(n) => prom_depth_i64 = n,
-                    None => return ParseOutcome::Err(format!("invalid value {:?} for flag -prom-depth", String::from_utf8_lossy(&v))),
+                    None => {
+                        return ParseOutcome::Err(format!(
+                            "invalid value {:?} for flag -prom-depth",
+                            String::from_utf8_lossy(&v)
+                        ))
+                    }
                 },
                 Err(e) => return ParseOutcome::Err(e),
             },
             "ssh-jobs" => match next_val(&mut i, eq_val) {
-                Ok(v) => match std::str::from_utf8(&v).ok().and_then(|s| s.parse::<i64>().ok()) {
+                Ok(v) => match std::str::from_utf8(&v)
+                    .ok()
+                    .and_then(|s| s.parse::<i64>().ok())
+                {
                     Some(n) => ssh_jobs_i64 = n,
-                    None => return ParseOutcome::Err(format!("invalid value {:?} for flag -ssh-jobs", String::from_utf8_lossy(&v))),
+                    None => {
+                        return ParseOutcome::Err(format!(
+                            "invalid value {:?} for flag -ssh-jobs",
+                            String::from_utf8_lossy(&v)
+                        ))
+                    }
                 },
                 Err(e) => return ParseOutcome::Err(e),
             },
@@ -337,7 +422,10 @@ fn parse_args(args: &[std::ffi::OsString]) -> ParseOutcome {
         return ParseOutcome::Err("--scan-workers doit être entre 0 et 64".to_string());
     }
     if cfg.mode != "global" && cfg.mode != "partition" {
-        return ParseOutcome::Err(format!("--mode invalide {:?} (global ou partition)", cfg.mode));
+        return ParseOutcome::Err(format!(
+            "--mode invalide {:?} (global ou partition)",
+            cfg.mode
+        ));
     }
     if top_i64 < 1 {
         return ParseOutcome::Err("--top doit être >= 1".to_string());
@@ -475,10 +563,7 @@ where
     F: FnOnce(&mut BufWriter<File>) -> io::Result<()>,
 {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let base = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file");
+    let base = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
     let pid = std::process::id();
     let ns = timeutil::now_unix_nanos();
     let tmp_path = dir.join(format!(".{}.{}.{}.tmp", base, pid, ns));
@@ -715,7 +800,6 @@ fn local_source(cfg: &Config, opts: &ScanOptions) -> Result<Source, String> {
     })
 }
 
-
 pub(crate) fn target_for(cfg: &Config, s: &str) -> Result<remote::Target, String> {
     if !s.contains(':') && cfg.path_given {
         let p = String::from_utf8_lossy(&cfg.path);
@@ -946,7 +1030,10 @@ fn main() -> ExitCode {
             .and_then(|exe| updater::rollback(&exe));
         return ExitCode::from(match res {
             Ok((version, hold)) => {
-                println!("{} (version Go) restauré. Historique et options inchangés.", version);
+                println!(
+                    "{} (version Go) restauré. Historique et options inchangés.",
+                    version
+                );
                 println!(
                     "Les mises à jour restent en Go. Pour repasser à Rust : supprimez {} puis lancez --update",
                     hold.display()
@@ -954,19 +1041,28 @@ fn main() -> ExitCode {
                 EXIT_OK
             }
             Err(e) => {
-                eprintln!("Erreur : retour à la version Go impossible, rien n'est modifié : {}", e);
+                eprintln!(
+                    "Erreur : retour à la version Go impossible, rien n'est modifié : {}",
+                    e
+                );
                 EXIT_FATAL
             }
         });
     }
     if cfg.do_update {
         if !updater::is_valid_release_tag(VERSION) {
-            println!("Version de développement ({}) : mise à jour automatique désactivée", VERSION);
+            println!(
+                "Version de développement ({}) : mise à jour automatique désactivée",
+                VERSION
+            );
             return ExitCode::from(EXIT_OK);
         }
         match updater::latest_release() {
             Err(e) => {
-                eprintln!("Erreur : impossible de vérifier la dernière version : {}", e);
+                eprintln!(
+                    "Erreur : impossible de vérifier la dernière version : {}",
+                    e
+                );
                 return ExitCode::from(EXIT_FATAL);
             }
             Ok(tag) => {

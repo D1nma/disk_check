@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::display::DiskInfo;
@@ -20,8 +20,12 @@ fn temp_dir(tag: &str) -> PathBuf {
     p
 }
 
-fn scanned_model(dir: &PathBuf, read_only: bool, prev: Option<Snapshot>) -> Model {
-    let opts = ScanOptions { same_device: false, excludes: Vec::new(), workers: 0 };
+fn scanned_model(dir: &Path, read_only: bool, prev: Option<Snapshot>) -> Model {
+    let opts = ScanOptions {
+        same_device: false,
+        excludes: Vec::new(),
+        workers: 0,
+    };
     let res = scanner::scan(dir.to_string_lossy().as_bytes(), &opts).unwrap();
     let mut m = Model::new(
         dir.to_string_lossy().into_owned(),
@@ -204,7 +208,15 @@ fn tui_filter_top_files_rescan_and_growth() {
     fs::write(d.join("alpha.txt"), vec![0u8; 4096]).unwrap();
 
     // First snapshot before growth
-    let res1 = scanner::scan(d.to_string_lossy().as_bytes(), &ScanOptions { same_device: false, excludes: Vec::new(), workers: 0 }).unwrap();
+    let res1 = scanner::scan(
+        d.to_string_lossy().as_bytes(),
+        &ScanOptions {
+            same_device: false,
+            excludes: Vec::new(),
+            workers: 0,
+        },
+    )
+    .unwrap();
     let prev = Snapshot::from_tree(&res1.tree, &d.to_string_lossy(), "global", 3, 1_700_000_000);
 
     // Grow alpha.txt
@@ -214,7 +226,8 @@ fn tui_filter_top_files_rescan_and_growth() {
     // Growth sort puts alpha.txt first
     m.handle_key(Key::Char('c'));
     assert_eq!(m.sort_by, SortKey::Growth);
-    let first_name = String::from_utf8_lossy(m.tree.as_ref().unwrap().name_bytes(m.entries[0])).into_owned();
+    let first_name =
+        String::from_utf8_lossy(m.tree.as_ref().unwrap().name_bytes(m.entries[0])).into_owned();
     assert_eq!(first_name, "alpha.txt");
 
     // Search/filter '/'
@@ -262,7 +275,11 @@ fn tui_activity_opens_and_imported_refuses() {
     assert_eq!(m.mode, ViewMode::Activity);
     assert!(m.act_lines.is_none());
     let v = strip_ansi(&m.view());
-    assert!(v.contains("ACTIVITÉ EN DIRECT (rafraîchie toutes les 2 s)"), "{}", v);
+    assert!(
+        v.contains("ACTIVITÉ EN DIRECT (rafraîchie toutes les 2 s)"),
+        "{}",
+        v
+    );
     assert!(v.contains("Première mesure"), "{}", v);
     m.act_lines = Some(vec![
         "  FICHIERS QUI GROSSISSENT SUR CE SYSTÈME DE FICHIERS".into(),
@@ -284,7 +301,10 @@ fn tui_activity_opens_and_imported_refuses() {
 /// Select the entry called `name` in the current list.
 fn select(m: &mut Model, name: &str) {
     let t = m.tree.as_ref().unwrap();
-    let pos = m.entries.iter().position(|&id| t.name_bytes(id) == name.as_bytes());
+    let pos = m
+        .entries
+        .iter()
+        .position(|&id| t.name_bytes(id) == name.as_bytes());
     m.selected = pos.unwrap_or_else(|| panic!("{} absent de la liste", name));
 }
 
@@ -325,7 +345,11 @@ fn tui_delete_dir_drops_marks_of_descendants() {
     assert!(!d.join("dir_a").exists());
 
     let plan = m.plan_text(1_700_000_000);
-    assert!(!plan.contains("inside.bin") && !plan.contains("x.bin"), "{}", plan);
+    assert!(
+        !plan.contains("inside.bin") && !plan.contains("x.bin"),
+        "{}",
+        plan
+    );
     assert_eq!(m.mark_order, vec![keep]);
     assert_eq!(m.marks.len(), 1);
     // [m] [D] only targets what is left inside the scanned tree.
@@ -367,7 +391,9 @@ fn tui_detached_node_is_refused_everywhere() {
     let dir_a = m.entries[m.selected];
     let inside = {
         let t = m.tree.as_ref().unwrap();
-        let id = t.children(dir_a).find(|&c| t.name_bytes(c) == b"inside.bin");
+        let id = t
+            .children(dir_a)
+            .find(|&c| t.name_bytes(c) == b"inside.bin");
         id.unwrap()
     };
     // Detach without touching the disk: the path of `inside` is now relative.
@@ -449,15 +475,24 @@ fn tui_update_keys_are_text_while_filtering() {
     m.update_state = UpdateState::Ready;
     m.update_file = file.to_string_lossy().into_owned();
     keys(&mut m, "/");
-    assert_eq!(m.handle_key(Key::Char('u')), crate::tui::model::Action::None);
-    assert_eq!(m.handle_key(Key::Char('i')), crate::tui::model::Action::None);
+    assert_eq!(
+        m.handle_key(Key::Char('u')),
+        crate::tui::model::Action::None
+    );
+    assert_eq!(
+        m.handle_key(Key::Char('i')),
+        crate::tui::model::Action::None
+    );
     assert_eq!(m.filter, "ui");
     assert_eq!(m.update_state, UpdateState::Ready);
     assert!(m.pending_update.is_empty());
     assert!(file.exists());
     // Once the filter is validated, the keys act again.
     m.handle_key(Key::Enter);
-    assert_eq!(m.handle_key(Key::Char('u')), crate::tui::model::Action::InstallUpdate);
+    assert_eq!(
+        m.handle_key(Key::Char('u')),
+        crate::tui::model::Action::InstallUpdate
+    );
     let _ = fs::remove_dir_all(&d);
 }
 
@@ -483,7 +518,9 @@ fn update_file_removed_on_exit_without_install() {
     let (tx, rx) = std::sync::mpsc::channel();
     // Download finished but the loop never handled its message.
     let file = unread.to_string_lossy().into_owned();
-    assert!(tx.send(super::BgMsg::UpdatePrefetched { file, err: None }).is_ok());
+    assert!(tx
+        .send(super::BgMsg::UpdatePrefetched { file, err: None })
+        .is_ok());
     super::discard_update(&m, &rx, None);
     assert!(!ready.exists());
     assert!(!unread.exists());
@@ -520,11 +557,22 @@ fn update_download_is_killed_on_exit() {
         let (goos, goarch) = crate::updater::current_platform();
         let sums: String = ["", "rust-"]
             .iter()
-            .map(|p| format!("{}  disk-explorer-{}{}-{}\n", "0".repeat(64), p, goos, goarch))
+            .map(|p| {
+                format!(
+                    "{}  disk-explorer-{}{}-{}\n",
+                    "0".repeat(64),
+                    p,
+                    goos,
+                    goarch
+                )
+            })
             .collect();
         let (mut c, _) = srv.accept().unwrap();
         let _ = c.read(&mut buf);
-        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", sums.len());
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            sums.len()
+        );
         let _ = c.write_all(head.as_bytes());
         let _ = c.write_all(sums.as_bytes());
         drop(c);
@@ -540,7 +588,10 @@ fn update_download_is_killed_on_exit() {
     let dl = super::Download::start(base, "v9.9.9".into(), d.clone(), tx);
     started.recv_timeout(Duration::from_secs(5)).unwrap();
     super::discard_update(&m, &rx, Some(dl));
-    assert!(closed.recv_timeout(Duration::from_secs(2)).is_ok(), "curl tourne encore");
+    assert!(
+        closed.recv_timeout(Duration::from_secs(2)).is_ok(),
+        "curl tourne encore"
+    );
     assert_eq!(fs::read_dir(&d).unwrap().count(), 0);
     let _ = fs::remove_dir_all(&d);
 }

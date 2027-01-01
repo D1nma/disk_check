@@ -160,7 +160,12 @@ pub fn platform_from_uname(s: &str) -> Result<(String, String), String> {
         "mipsel" | "mipsle" => "mipsle",
         "mips64" => "mips64",
         "mips64el" | "mips64le" => "mips64le",
-        other => return Err(format!("architecture distante non prise en charge : {}", other)),
+        other => {
+            return Err(format!(
+                "architecture distante non prise en charge : {}",
+                other
+            ))
+        }
     };
     Ok((goos.to_string(), goarch.to_string()))
 }
@@ -213,7 +218,10 @@ where
     }
     match static_binary(goos, goarch, o, status) {
         Err(e) if same_platform => {
-            status(&format!("{} ; envoi du binaire local, qui exige glibc sur l'hôte", e));
+            status(&format!(
+                "{} ; envoi du binaire local, qui exige glibc sur l'hôte",
+                e
+            ));
             own_exe()
         }
         res => res,
@@ -421,9 +429,7 @@ where
         export_ncdu::read_ncdu(&mut br)
     };
     let _ = io::copy(&mut child_stdout, &mut io::sink());
-    let wait_status = child
-        .wait()
-        .map_err(|e| format!("{} : {}", t.host, e))?;
+    let wait_status = child.wait().map_err(|e| format!("{} : {}", t.host, e))?;
     let stderr_bytes = stderr_handle.join().unwrap_or_default();
     let stderr_str = String::from_utf8_lossy(&stderr_bytes);
     let msg = stderr_str.trim();

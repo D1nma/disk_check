@@ -60,7 +60,11 @@ pub struct Tracker {
 
 impl Tracker {
     pub fn new(proc_root: &str, dev: u64) -> Self {
-        let root = if proc_root.is_empty() { "/proc" } else { proc_root };
+        let root = if proc_root.is_empty() {
+            "/proc"
+        } else {
+            proc_root
+        };
         Self {
             proc_root: root.trim_end_matches('/').to_string(),
             dev,
@@ -93,7 +97,9 @@ impl Tracker {
         self.next_procs.clear();
         let mut cands: Vec<Writer> = Vec::new();
         for name in names {
-            let Some(pid) = parse_num(&name) else { continue };
+            let Some(pid) = parse_num(&name) else {
+                continue;
+            };
             let dir = format!("{}/{}", self.proc_root, name);
             let data = match read_small(&format!("{}/io", dir)) {
                 Ok(d) => d,
@@ -104,7 +110,9 @@ impl Tracker {
                     continue;
                 }
             };
-            let Some(wb) = parse_write_bytes(&data) else { continue };
+            let Some(wb) = parse_write_bytes(&data) else {
+                continue;
+            };
             let prev = self.procs.get(&pid).copied();
             if let Some(p) = prev {
                 if wb == p.write_bytes {
@@ -112,9 +120,19 @@ impl Tracker {
                     continue;
                 }
             }
-            let Ok(stat) = read_small(&format!("{}/stat", dir)) else { continue };
-            let Some((start, comm)) = parse_stat(&stat) else { continue };
-            self.next_procs.insert(pid, ProcEntry { start, write_bytes: wb });
+            let Ok(stat) = read_small(&format!("{}/stat", dir)) else {
+                continue;
+            };
+            let Some((start, comm)) = parse_stat(&stat) else {
+                continue;
+            };
+            self.next_procs.insert(
+                pid,
+                ProcEntry {
+                    start,
+                    write_bytes: wb,
+                },
+            );
             let known = prev.is_some();
             if warm || !known || prev.unwrap().start != start || wb < prev.unwrap().write_bytes {
                 continue;
@@ -167,24 +185,30 @@ impl Tracker {
         for name in names {
             let Some(fd) = parse_num(&name) else { continue };
             let link = format!("{}/{}", fd_dir, name);
-            let Some(target) = read_link(&link) else { continue };
+            let Some(target) = read_link(&link) else {
+                continue;
+            };
             if target.is_empty() || target[0] != b'/' {
                 continue;
             }
-            let Some(sst) = stat_follow(&link) else { continue };
+            let Some(sst) = stat_follow(&link) else {
+                continue;
+            };
             if (sst.st_mode & libc::S_IFMT) != libc::S_IFREG {
                 continue;
             }
-            let key = (sst.st_dev as u64, sst.st_ino as u64);
+            let key = (sst.st_dev, sst.st_ino);
             if self.dev != 0 && key.0 != self.dev {
                 continue;
             }
             if self.next_files.contains_key(&key) {
                 continue;
             }
-            let size = (sst.st_blocks as i64) * 512;
+            let size = sst.st_blocks * 512;
             self.next_files.insert(key, size);
-            let Some(&prev) = self.files.get(&key) else { continue };
+            let Some(&prev) = self.files.get(&key) else {
+                continue;
+            };
             if size <= prev {
                 continue;
             }
@@ -237,7 +261,13 @@ fn read_small(path: &str) -> std::io::Result<Vec<u8>> {
     let mut buf = vec![0u8; 4096];
     let mut n = 0usize;
     while n < buf.len() {
-        let m = unsafe { libc::read(fd, buf[n..].as_mut_ptr() as *mut libc::c_void, buf.len() - n) };
+        let m = unsafe {
+            libc::read(
+                fd,
+                buf[n..].as_mut_ptr() as *mut libc::c_void,
+                buf.len() - n,
+            )
+        };
         if m < 0 {
             let err = std::io::Error::last_os_error();
             if err.kind() == std::io::ErrorKind::Interrupted {
@@ -270,7 +300,9 @@ fn read_link(link: &str) -> Option<Vec<u8>> {
         buf.truncate(n as usize);
         return Some(buf);
     }
-    fs::read_link(link).ok().map(|p| p.as_os_str().as_bytes().to_vec())
+    fs::read_link(link)
+        .ok()
+        .map(|p| p.as_os_str().as_bytes().to_vec())
 }
 
 fn stat_follow(path: &str) -> Option<libc::stat> {
@@ -428,7 +460,11 @@ impl FillMeter {
 
     pub fn sample(&mut self, now: Instant) -> Option<Fill> {
         let (used, avail) = statfs_usage(&self.path)?;
-        Some(self.add(FillSample { at: now, used, avail }))
+        Some(self.add(FillSample {
+            at: now,
+            used,
+            avail,
+        }))
     }
 
     fn add(&mut self, s: FillSample) -> Fill {
@@ -445,7 +481,9 @@ impl FillMeter {
             self.samples.push(s);
         }
         let mut drop = 0;
-        while drop + 1 < self.samples.len() && s.at.duration_since(self.samples[drop].at) > self.window {
+        while drop + 1 < self.samples.len()
+            && s.at.duration_since(self.samples[drop].at) > self.window
+        {
             drop += 1;
         }
         if drop > 0 {
@@ -566,7 +604,8 @@ pub fn activity_lines(st: &Status, err: Option<&str>) -> Vec<String> {
     }
     let mut lines = vec!["  FICHIERS QUI GROSSISSENT SUR CE SYSTÈME DE FICHIERS".to_string()];
     if st.files.is_empty() {
-        lines.push("    (aucun parmi les fichiers ouverts par les plus gros écrivains)".to_string());
+        lines
+            .push("    (aucun parmi les fichiers ouverts par les plus gros écrivains)".to_string());
     }
     for f in &st.files {
         let del = if f.deleted {
@@ -586,7 +625,9 @@ pub fn activity_lines(st: &Status, err: Option<&str>) -> Vec<String> {
         ));
     }
     lines.push(String::new());
-    lines.push("  PROCESSUS QUI ÉCRIVENT (tous systèmes de fichiers confondus, indicatif)".to_string());
+    lines.push(
+        "  PROCESSUS QUI ÉCRIVENT (tous systèmes de fichiers confondus, indicatif)".to_string(),
+    );
     if st.writers.is_empty() {
         lines.push("    (aucune écriture mesurée)".to_string());
     }
@@ -605,7 +646,10 @@ pub fn activity_lines(st: &Status, err: Option<&str>) -> Vec<String> {
             "relancez en root pour une vue complète"
         };
         lines.push(String::new());
-        lines.push(format!("  {} processus non inspectés : {}.", st.hidden, hint));
+        lines.push(format!(
+            "  {} processus non inspectés : {}.",
+            st.hidden, hint
+        ));
     }
     lines
 }
@@ -626,7 +670,10 @@ impl LiveState {
 
     fn fill_for(&mut self, path: &str) -> Option<Fill> {
         let dev = dev_of(path)?;
-        let m = self.meters.entry(dev).or_insert_with(|| FillMeter::new(path));
+        let m = self
+            .meters
+            .entry(dev)
+            .or_insert_with(|| FillMeter::new(path));
         m.sample(Instant::now())
     }
 
@@ -687,7 +734,10 @@ mod tests {
 
     #[test]
     fn warmup_message() {
-        let st = Status { warmup: true, ..Status::default() };
+        let st = Status {
+            warmup: true,
+            ..Status::default()
+        };
         let lines = activity_lines(&st, None);
         assert!(lines[0].contains("Première mesure"));
     }
