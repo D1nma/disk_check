@@ -219,7 +219,7 @@ case "$scenario" in
     [ ! -s "$log" ] || fail "network used despite DISK_EXPLORER_NO_UPDATE"
 
     install "$m/rel/v2.4.0/$go_asset"
-    tui "version Rust, Go sauvegardé" u "DISK EXPLORER" "" "" q -- "$exe" "$data"
+    tui "version Rust, Go sauvegardé" u "DFWHY" "" "" q -- "$exe" "$data"
     grep -qF -- "--rollback" "$t/screen" || fail "the way back is not announced"
     same "$exe" "$m/rel/v3.0.0/$rust_asset"
     same "$exe.go-backup" "$m/rel/v2.4.0/$go_asset"
@@ -234,8 +234,14 @@ case "$scenario" in
     ;;
 
   scripts) # install.sh and disk-explorer.sh (need bash)
+    exe=$HOME/.local/bin/dfwhy
     says "Installé" bash "$m/install.sh"
     same "$exe" "$m/rel/v3.0.0/$go_asset"
+    says "dfwhy v3.0.0" "$exe" -version
+    says "version Rust" "$exe" --update
+    says "dfwhy v3.0.0" "$exe" -version
+    says "dfwhy v3.0.0" "$exe" --rollback
+    rm "$exe.go-hold"
     says "version Rust" "$exe" --update
     same "$exe" "$m/rel/v3.0.0/$rust_asset"
     says "Installé" bash "$m/install.sh"

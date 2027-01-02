@@ -1,4 +1,6 @@
-# disk-explorer
+# dfwhy
+
+*"df, why?" Formerly `disk-explorer`.*
 
 A fast, interactive disk usage explorer. From v2.5.0, written in Rust for Linux amd64 and arm64, and in Go for macOS and other Linux architectures, with a Bash bootstrap and fallback.
 
@@ -7,7 +9,7 @@ curl -fsSL https://raw.githubusercontent.com/D1nma/disk_check/main/install.sh | 
 ```
 
 ```
-DISK EXPLORER  /var  TOUT · taille ↓  v2.3.0
+DFWHY  /var  TOUT · taille ↓  v2.3.0
 ███████████████░░░░░ 78%  92.0 GiB / 116.6 GiB  · libre 24.6 GiB  ▲ +45.0 MiB/s → plein dans 9m
   31.2 GiB  27% du disque  1204331 fichiers  98211 dossiers  modifié < 24 h : 3.4 GiB  ⚠ 2 illisible(s) [e]
 ────────────────────────────────────────────────────────────────────────────────────────────
@@ -52,7 +54,7 @@ anything there.
 curl -fsSL https://raw.githubusercontent.com/D1nma/disk_check/main/install.sh | bash
 ```
 
-Installs the Go binary to `~/.local/bin`. Override with `DISK_EXPLORER_INSTALL_DIR=/usr/local/bin`. On Linux amd64 and arm64, run `~/.local/bin/disk-explorer --update` afterwards to switch to Rust (v2.5.0 and later).
+Installs the Go binary to `~/.local/bin`. Override with `DISK_EXPLORER_INSTALL_DIR=/usr/local/bin`. On Linux amd64 and arm64, run `~/.local/bin/dfwhy --update` afterwards to switch to Rust (v2.5.0 and later).
 
 ### Run without installing
 
@@ -85,20 +87,30 @@ macOS (both `amd64` and `arm64`), Linux architectures other than amd64 and arm64
 ### Update
 
 ```bash
-disk-explorer --update
+dfwhy --update
 ```
 
-From v2.4.0, one update installs Rust (also through `[u]` in the TUI). From v2.3.0 or older, the first `--update` installs the Go bridge of the new release and a second `--update` installs Rust. Before replacing Go, the updater verifies SHA256 and checks that the Rust binary starts: glibc first, then musl; if neither starts, Go is kept. The Go binary is saved next to the executable as `disk-explorer.go-backup`, and scan history is preserved.
+From v2.4.0, one update installs Rust (also through `[u]` in the TUI). From v2.3.0 or older, the first `--update` installs the Go bridge of the new release and a second `--update` installs Rust. Before replacing Go, the updater verifies SHA256 and checks that the Rust binary starts: glibc first, then musl; if neither starts, Go is kept. The Go binary is saved next to the executable as `dfwhy.go-backup`, and scan history is preserved.
 
 `install.sh` and `disk-explorer.sh` initially install or cache the Go binary; the same `--update` then moves it to Rust. Rerunning `install.sh` over an existing installation replaces the binary with the Go one. Rust uses `curl` for its later updates (install it on a minimal Alpine system).
+
+### The `disk-explorer` command
+
+An existing installation keeps its command name when it updates. To get the new one as well:
+
+```bash
+ln -s disk-explorer "$(dirname "$(command -v disk-explorer)")/dfwhy"
+```
+
+Release files, `DISK_EXPLORER_*` variables, `disk_explorer_*` metrics, the scan history directory and `disk-explorer.sh` keep the old name, so updates, dashboards and scripts go on working.
 
 ### Return to Go
 
 ```bash
-disk-explorer --rollback
+dfwhy --rollback
 ```
 
-This restores the saved Go binary without using the network. It creates `disk-explorer.go-hold` next to the executable: while this file exists, subsequent updates stay on Go. To move to Rust again, remove that file and run `disk-explorer --update`. See [docs/rust-migration.md](docs/rust-migration.md) for manual recovery if Rust no longer starts.
+This restores the saved Go binary without using the network. It creates `dfwhy.go-hold` next to the executable: while this file exists, subsequent updates stay on Go. To move to Rust again, remove that file and run `dfwhy --update`. See [docs/rust-migration.md](docs/rust-migration.md) for manual recovery if Rust no longer starts.
 
 ---
 
@@ -107,10 +119,10 @@ This restores the saved Go binary without using the network. It creates `disk-ex
 ### Interactive TUI
 
 ```bash
-disk-explorer [PATH]
+dfwhy [PATH]
 
 # Stay on the same filesystem (equivalent to du -x)
-disk-explorer --mode partition /
+dfwhy --mode partition /
 ```
 
 **Key bindings** (`?` shows them in the TUI)
@@ -140,16 +152,16 @@ really frees (hard links), recent writes, growth, and what the path is
 ### Non-interactive modes
 
 ```bash
-disk-explorer --summary /var                 # top directories/files, growth, warnings
-disk-explorer --json /var | jq .top_dirs     # same, as JSON
-disk-explorer --tree --tree-depth 5 /var     # tree view with sizes and percentages
-disk-explorer --report --report-dir ~/reports /var
-disk-explorer --why /                        # explain df vs scan for this filesystem
+dfwhy --summary /var                 # top directories/files, growth, warnings
+dfwhy --json /var | jq .top_dirs     # same, as JSON
+dfwhy --tree --tree-depth 5 /var     # tree view with sizes and percentages
+dfwhy --report --report-dir ~/reports /var
+dfwhy --why /                        # explain df vs scan for this filesystem
 
 # Options precede PATH
-disk-explorer --summary --exclude /var/cache --exclude /var/tmp /var
-disk-explorer --top 30 --summary /
-disk-explorer --scan-workers 4 --summary /mnt/archive   # slow/remote storage
+dfwhy --summary --exclude /var/cache --exclude /var/tmp /var
+dfwhy --top 30 --summary /
+dfwhy --scan-workers 4 --summary /mnt/archive   # slow/remote storage
 ```
 
 Without a mode flag and with stdout redirected, the summary is printed (as the
@@ -157,7 +169,7 @@ Bash version does). Outputs combine on a single scan, which suits cron:
 
 ```bash
 # every hour: Prometheus metrics for node_exporter + a saved scan
-disk-explorer --mode partition --prom /var/lib/node_exporter/textfile/disk.prom \
+dfwhy --mode partition --prom /var/lib/node_exporter/textfile/disk.prom \
               --export /var/tmp/disk-scan.json /
 ```
 
@@ -175,15 +187,15 @@ Disable with `--no-snapshot` or `DISK_EXPLORER_NO_SNAPSHOT=1`.
 ### Remote hosts over SSH
 
 ```bash
-disk-explorer --ssh web1:/var                  # TUI on the remote tree
-disk-explorer --ssh root@db1:/ --summary        # or any output: --json, --tree, --export, --prom
-disk-explorer --ssh web1,web2,db1 /             # several hosts: fleet table
-disk-explorer --hosts-file servers.txt --ssh-jobs 8 --report --report-dir reports/
-disk-explorer --ssh admin@nas --ssh-sudo --ssh-opt "-p 2222" /volume1
+dfwhy --ssh web1:/var                  # TUI on the remote tree
+dfwhy --ssh root@db1:/ --summary        # or any output: --json, --tree, --export, --prom
+dfwhy --ssh web1,web2,db1 /             # several hosts: fleet table
+dfwhy --hosts-file servers.txt --ssh-jobs 8 --report --report-dir reports/
+dfwhy --ssh admin@nas --ssh-sudo --ssh-opt "-p 2222" /volume1
 ```
 
 The remote host needs only `sh` and `mktemp`: no Bash, no coreutils, no
-Internet. disk-explorer asks `uname -sm`, sends its own binary (or the release
+Internet. dfwhy asks `uname -sm`, sends its own binary (or the release
 binary for that architecture, downloaded once, SHA256-verified and cached),
 runs it in a private temporary directory (falls back if `/tmp` is `noexec`),
 reads the tree back and removes the binary. Authentication is your usual SSH
@@ -197,14 +209,14 @@ The Bash distribution script keeps its own `--remote` mode
 ### Export, import, Prometheus
 
 ```bash
-disk-explorer --export scan.json /srv     # ncdu's JSON export format (format 1.2)
-disk-explorer --import scan.json          # browse it later, elsewhere (read-only)
-ncdu -o- /srv | disk-explorer --import - --summary
-disk-explorer --prom /var/lib/node_exporter/textfile/disk.prom --prom-depth 2 /
+dfwhy --export scan.json /srv     # ncdu's JSON export format (format 1.2)
+dfwhy --import scan.json          # browse it later, elsewhere (read-only)
+ncdu -o- /srv | dfwhy --import - --summary
+dfwhy --prom /var/lib/node_exporter/textfile/disk.prom --prom-depth 2 /
 ```
 
 The import accepts ncdu JSON exports too (hard links counted once, unreadable
-and excluded entries honoured); a scan exported by disk-explorer is meant to
+and excluded entries honoured); a scan exported by dfwhy is meant to
 open in `ncdu -f`, but that direction is not yet tested in CI.
 
 `--prom` writes `disk_explorer_directory_bytes{host,path}`, `..._files`,
@@ -224,31 +236,31 @@ open in `ncdu -f`, but that direction is not yet tested in CI.
 ### Maintenance
 
 ```bash
-disk-explorer --version          # print the current version
-disk-explorer --update           # download, verify and install the latest release
+dfwhy --version          # print the current version
+dfwhy --update           # download, verify and install the latest release
 disk-explorer.sh --bash          # distribution script: force the Bash fallback (skip Go binary)
 ```
 
 In the TUI, the update check runs in the background; when a newer release
 exists the binary is downloaded and verified automatically, the banner
 offers `[u] installer et redémarrer` or `[i] ignorer`. On `[u]` the
-verified binary atomically replaces the running one and disk-explorer
+verified binary atomically replaces the running one and dfwhy
 relaunches itself on the same path and arguments. The installed updater
 requires the release SHA256SUMS entry to match; `--update` does the same
 without a restart prompt.
 
 On Linux amd64 and arm64, updating to v2.5.0 or later installs Rust.
-`disk-explorer --rollback` restores Go: see
+`dfwhy --rollback` restores Go: see
 [Rust version and migration from Go](#rust-version-and-migration-from-go).
 
 ### Benchmark against ncdu
 
 ```bash
-CGO_ENABLED=0 go build -o disk-explorer ./cmd/disk-explorer
+CGO_ENABLED=0 go build -o dfwhy ./cmd/disk-explorer
 python3 benchmarks/compare_ncdu.py /path/to/directory
 ```
 
-The script alternates eight warm-cache runs and reports median completed-scan times. It runs `disk-explorer --summary` and `ncdu -0 --ignore-config -o /dev/null` on the same path. Their output work differs, so compare trends across directory shapes and storage devices rather than treating the ratio as a universal speed claim. On a Raspberry Pi 5 (Linux arm64, four CPUs), /usr (166 000 entries, ext4, warm cache) scans in about 137 ms versus 383 ms for ncdu 1.22 (2.8x), and a synthetic 204 000-entry tmpfs tree in about 162 ms versus 295 ms (1.8x).
+The script alternates eight warm-cache runs and reports median completed-scan times. It runs `dfwhy --summary` and `ncdu -0 --ignore-config -o /dev/null` on the same path. Their output work differs, so compare trends across directory shapes and storage devices rather than treating the ratio as a universal speed claim. On a Raspberry Pi 5 (Linux arm64, four CPUs), /usr (166 000 entries, ext4, warm cache) scans in about 137 ms versus 383 ms for ncdu 1.22 (2.8x), and a synthetic 204 000-entry tmpfs tree in about 162 ms versus 295 ms (1.8x).
 
 The automatic scanner starts with one background worker and grows the pool when it discovers parallel directory work. The maximum follows `GOMAXPROCS` (eight workers per CPU, capped at 64). Use `--scan-workers N` to set an upper bound of 1–64 for slower storage. Both modes limit the pool to the file descriptors available at scan start, reserving eight slots for the root worker and other I/O. Pass the same option to `benchmarks/compare_ncdu.py` to compare limits on your own machine.
 
@@ -258,10 +270,10 @@ The automatic scanner starts with one background worker and grows the pool when 
 
 ```bash
 python3 benchmarks/compare_tui.py /path/to/directory \
-    "ncdu=ncdu --ignore-config -0" "disk-explorer=disk-explorer --no-snapshot"
+    "ncdu=ncdu --ignore-config -0" "dfwhy=dfwhy --no-snapshot"
 ```
 
-| Medians of 15 runs, amd64, 4 CPUs, ext4, warm cache | disk-explorer (glibc) | disk-explorer (musl) | ncdu 2.13 | ncdu 1.19 |
+| Medians of 15 runs, amd64, 4 CPUs, ext4, warm cache | dfwhy (glibc) | dfwhy (musl) | ncdu 2.13 | ncdu 1.19 |
 |---|---:|---:|---:|---:|
 | 203,702 entries: time | 153 ms | 165 ms | 154 ms | 556 ms |
 | 203,702 entries: peak memory | 13.2 MiB | 10.6 MiB | 15.1 MiB | 26.0 MiB |

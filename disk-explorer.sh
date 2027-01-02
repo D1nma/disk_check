@@ -30,7 +30,7 @@ fi
 #                (<dernier-tag>-<n>-g<hash>), sinon le hash court.
 #   BINARY_TAG : release dont try_go_binary télécharge le binaire Go — tag
 #                exact, sinon dernier tag atteignable ; vide = Bash seul.
-VERSION="v2.5.0"
+VERSION="v2.5.0-12-g413d9a5"
 BINARY_TAG="v2.5.0"
 REPO_URL="https://github.com/D1nma/disk_check"
 CACHE_DIR="${HOME}/.cache/disk-explorer/bin/${BINARY_TAG}"
@@ -690,7 +690,7 @@ self_check_report() {
   local -i rc=0
   local -a missing_cmds=()
 
-  echo "=== DISK EXPLORER :: SELF-CHECK ==="
+  echo "=== DFWHY :: SELF-CHECK ==="
 
   case "${PLATFORM:-}" in
     linux)  echo "[OK] Plateforme Linux détectée (${OSTYPE:-unknown})" ;;
@@ -1094,7 +1094,7 @@ pause_screen() {
 show_help_screen() {
   [[ "$TUI_CAPABLE" -eq 0 && -t 1 ]] && clear
   cat <<EOF2
-${BOLD}${BLUE}AIDE - DISK EXPLORER${NC}
+${BOLD}${BLUE}AIDE - DFWHY${NC}
 
 ${BOLD}Navigation${NC}
   [1-N]   Entrer dans un sous-dossier
@@ -1328,7 +1328,7 @@ config_menu() {
 show_header() {
   [[ -t 1 ]] && clear
 
-  echo -e "${BOLD}${BLUE}┌──────────────────── DISK EXPLORER ────────────────────┐${NC}"
+  echo -e "${BOLD}${BLUE}┌──────────────────────── DFWHY ────────────────────────┐${NC}"
   echo -e "  Dossier : ${YELLOW}${CURRENT_DIR}${NC}"
 
   local df_fields
@@ -1650,7 +1650,7 @@ draw_header() {
   fi
 
   # Ligne 1 : titre + chemin + mode
-  local line1_plain="DISK EXPLORER  ${CURRENT_DIR}  $(analysis_label) · $SORT_MODE"
+  local line1_plain="DFWHY  ${CURRENT_DIR}  $(analysis_label) · $SORT_MODE"
   if [[ "${_TUI_SCAN_PID:-0}" -gt 0 ]]; then
     local frame="${_TUI_SPINNER_FRAMES[$_TUI_SPINNER_IDX]}"
     line1_plain="${line1_plain}  [${frame} Analyse en cours...]"
@@ -2232,7 +2232,7 @@ navigate() {
   COLUMNS=$(tput cols  2>/dev/null || echo 80)
   tput cup 0 0 2>/dev/null || true
   tput ed      2>/dev/null || true
-  printf '%s\r\n' "$(_tui_pad "DISK EXPLORER  ${CURRENT_DIR}  $(analysis_label) · ${SORT_MODE}" "$COLUMNS")"
+  printf '%s\r\n' "$(_tui_pad "DFWHY  ${CURRENT_DIR}  $(analysis_label) · ${SORT_MODE}" "$COLUMNS")"
   _tui_reload_subdirs
   _NEEDS_REDRAW=1
 

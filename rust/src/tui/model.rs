@@ -910,7 +910,7 @@ impl Model {
         let mut out = String::new();
         out.push_str("#!/bin/sh\n");
         out.push_str(&format!(
-            "# Plan de nettoyage généré par disk-explorer {} le {}\n",
+            "# Plan de nettoyage généré par dfwhy {} le {}\n",
             clean_str(&self.version),
             fmt_datetime(now_sec)
         ));
@@ -982,8 +982,7 @@ impl Model {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| ".".to_string());
         let now = now_unix();
-        let name =
-            Path::new(&dir).join(format!("disk-explorer-plan-{}.sh", fmt_datetime_file(now)));
+        let name = Path::new(&dir).join(format!("dfwhy-plan-{}.sh", fmt_datetime_file(now)));
         let mut f = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1144,10 +1143,7 @@ impl Model {
         self.rescanning = true;
         match scanner::scan(&path_bytes, &self.scan_opts) {
             Ok(fresh) if !self.tree.as_ref().is_some_and(|t| t.can_graft(&fresh.tree)) => {
-                self.set_status(
-                    "Trop de rescans dans cette session : relancez disk-explorer",
-                    true,
-                );
+                self.set_status("Trop de rescans dans cette session : relancez dfwhy", true);
             }
             Ok(fresh) => {
                 let below = self.marks_below_current();

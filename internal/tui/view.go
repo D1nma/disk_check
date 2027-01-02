@@ -86,7 +86,7 @@ func (m Model) headerLines() []string {
 	} else if m.ReadOnly {
 		ver += "  " + dimStyle.Render("lecture seule")
 	}
-	header := fmt.Sprintf("DISK EXPLORER  %s  %s · %s%s", textsafe.Clean(m.hostPrefix+m.Path), modeLabel, sortLabel, scanMark)
+	header := fmt.Sprintf("DFWHY  %s  %s · %s%s", textsafe.Clean(m.hostPrefix+m.Path), modeLabel, sortLabel, scanMark)
 	lines = append(lines, boldStyle.Render(header)+ver)
 
 	if m.diskTotal > 0 {

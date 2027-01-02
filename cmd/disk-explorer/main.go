@@ -78,7 +78,7 @@ func main() {
 
 func parseArgs(args []string, stderr io.Writer) (*config, error) {
 	cfg := &config{}
-	fs := flag.NewFlagSet("disk-explorer", flag.ContinueOnError)
+	fs := flag.NewFlagSet("dfwhy", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.BoolVar(&cfg.showVersion, "version", false, "Affiche la version et quitte")
 	fs.BoolVar(&cfg.doUpdate, "update", false, "Télécharge et installe la dernière version, puis quitte")
@@ -104,7 +104,7 @@ func parseArgs(args []string, stderr io.Writer) (*config, error) {
 	fs.BoolVar(&cfg.noSnapshot, "no-snapshot", false, "N'enregistre pas d'instantané (historique de croissance)")
 	fs.BoolVar(&cfg.readOnly, "read-only", false, "TUI : interdit la suppression")
 	fs.StringVar(&cfg.exportFile, "export", "", "Écrit le scan au format JSON de ncdu (- = sortie standard)")
-	fs.StringVar(&cfg.importFile, "import", "", "Lit un export JSON (ncdu ou disk-explorer, - = entrée standard) au lieu de scanner")
+	fs.StringVar(&cfg.importFile, "import", "", "Lit un export JSON (ncdu ou dfwhy, - = entrée standard) au lieu de scanner")
 	fs.StringVar(&cfg.promFile, "prom", "", "Écrit des métriques Prometheus (textfile collector de node_exporter)")
 	fs.IntVar(&cfg.promDepth, "prom-depth", export.DefaultPromMaxDepth, "Profondeur des dossiers exportés par --prom")
 	fs.Func("ssh", "Scanne [utilisateur@]hôte[:/chemin] via SSH, sans rien installer (répétable, ou liste séparée par des virgules)", func(v string) error {
@@ -121,7 +121,7 @@ func parseArgs(args []string, stderr io.Writer) (*config, error) {
 		return nil
 	})
 	fs.BoolVar(&cfg.sshSudo, "ssh-sudo", false, "Lance le scan distant avec sudo -n (sudo sans mot de passe requis)")
-	fs.StringVar(&cfg.sshBinary, "ssh-binary", "", "Binaire disk-explorer à envoyer (sinon détecté selon l'architecture distante)")
+	fs.StringVar(&cfg.sshBinary, "ssh-binary", "", "Binaire dfwhy à envoyer (sinon détecté selon l'architecture distante)")
 	fs.IntVar(&cfg.sshJobs, "ssh-jobs", 4, "Nombre d'hôtes scannés en parallèle")
 	fs.DurationVar(&cfg.sshTimeout, "ssh-timeout", 10*time.Second, "Délai de connexion SSH")
 	if err := fs.Parse(args); err != nil {
@@ -196,7 +196,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if cfg.showVersion {
-		fmt.Fprintf(stdout, "disk-explorer %s\n", version)
+		fmt.Fprintf(stdout, "%s %s\n", updater.ProgramName(os.Args[0]), version)
 		return exitOK
 	}
 	if cfg.doUpdate {
@@ -844,9 +844,9 @@ func runProgram(stderr io.Writer, m tui.Model, updates bool) int {
 	if fm.PendingUpdate.Rust {
 		fmt.Print(updater.MigrationMessage(fm.PendingUpdate.Tag))
 	}
-	fmt.Println("Mise à jour installée — relance de disk-explorer…")
+	fmt.Println("Mise à jour installée — relance de dfwhy…")
 	if err := syscall.Exec(exe, os.Args, os.Environ()); err != nil {
-		fmt.Fprintf(stderr, "Erreur au redémarrage (%v) — relancez disk-explorer manuellement\n", err)
+		fmt.Fprintf(stderr, "Erreur au redémarrage (%v) — relancez %s manuellement\n", err, updater.ProgramName(os.Args[0]))
 		return exitFatal
 	}
 	return exitOK

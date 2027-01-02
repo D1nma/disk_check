@@ -348,14 +348,15 @@ fn finish_update(code: u8, pending: String) -> u8 {
         eprintln!("Erreur pendant l'installation de la mise à jour : {}", e);
         return EXIT_FATAL;
     }
-    println!("Mise à jour installée — relance de disk-explorer…");
+    println!("Mise à jour installée — relance de dfwhy…");
     use std::os::unix::process::CommandExt;
     let err = std::process::Command::new(&exe)
         .args(std::env::args_os().skip(1))
         .exec();
     eprintln!(
-        "Erreur au redémarrage ({}) — relancez disk-explorer manuellement",
-        err
+        "Erreur au redémarrage ({}) — relancez {} manuellement",
+        err,
+        crate::updater::program_name()
     );
     EXIT_FATAL
 }

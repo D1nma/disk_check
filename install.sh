@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# disk-explorer installer
+# dfwhy (formerly disk-explorer) installer
 # Usage: curl -fsSL https://raw.githubusercontent.com/D1nma/disk_check/main/install.sh | bash
 set -euo pipefail
 
@@ -113,10 +113,14 @@ main() {
     printf "Checksum OK\n"
 
     mkdir -p "$INSTALL_DIR"
-    dest="${INSTALL_DIR}/disk-explorer"
+    dest="${INSTALL_DIR}/dfwhy"
     chmod 755 "$TMP_FILE"
     mv "$TMP_FILE" "$dest"
     printf "Installé : %s\n" "$dest"
+
+    if [[ -e "${INSTALL_DIR}/disk-explorer" ]]; then
+        printf "L'ancienne commande %s reste en place ; vous pouvez la supprimer.\n" "${INSTALL_DIR}/disk-explorer"
+    fi
 
     # Remind about PATH if needed
     if ! echo ":${PATH}:" | grep -q ":${INSTALL_DIR}:"; then
@@ -124,7 +128,7 @@ main() {
         printf '  export PATH="%s:$PATH"\n' "$INSTALL_DIR"
     fi
 
-    printf "\nPour lancer : disk-explorer [dossier]\n"
+    printf "\nPour lancer : dfwhy [dossier]\n"
 }
 
 # Sourced by tests/run_tests.sh without running main; piped (curl | bash) has no BASH_SOURCE.
