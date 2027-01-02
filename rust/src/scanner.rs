@@ -432,11 +432,17 @@ impl Tree {
         }
     }
 
+    // A heap cannot contain more entries than the tree has nodes.
+    fn top_capacity(&self, limit: usize) -> usize {
+        let nodes: usize = self.arenas.iter().map(|a| a.nodes.len()).sum();
+        limit.min(nodes).saturating_add(1)
+    }
+
     pub fn top_files(&self, root: NodeId, limit: usize) -> Vec<NodeId> {
         if limit == 0 || root.is_none() {
             return Vec::new();
         }
-        let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(limit + 1);
+        let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(self.top_capacity(limit));
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
             let n = self.node(id);
@@ -605,7 +611,7 @@ pub fn analyze(tree: &Tree, recent_since: i64, top_n: usize) -> Analysis {
     let mut recent = HashMap::new();
     let mut errors = Vec::new();
     let mut error_count = 0usize;
-    let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(top_n + 1);
+    let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(tree.top_capacity(top_n));
 
     // Accumulators passed explicitly (Go port, hot path): a context struct
     // would churn the two recursive walkers for no behavioural gain.

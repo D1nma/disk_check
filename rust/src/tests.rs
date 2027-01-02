@@ -120,6 +120,32 @@ fn test_scan_hardlinks_symlinks_perms() {
 }
 
 #[test]
+fn test_large_top_matches_available_files() {
+    let input = concat!(
+        r#"[1,2,{},[{"name":"/root"},"#,
+        r#"{"name":"a","asize":100,"dsize":100},"#,
+        r#"{"name":"b","asize":200,"dsize":200}]]"#
+    );
+    let (tree, _) = export_ncdu::read_ncdu(input.as_bytes()).unwrap();
+    let expected = tree.top_files(tree.root, 20);
+    assert_eq!(expected.len(), 2);
+    for n in [10_001_u64, i64::MAX as u64] {
+        let args: Vec<std::ffi::OsString> = ["--top".to_string(), n.to_string()]
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        match crate::parse_args(&args) {
+            crate::ParseOutcome::Ok(cfg) => assert_eq!(cfg.top_n, n as usize),
+            _ => panic!("--top {n} should be accepted"),
+        }
+        assert_eq!(tree.top_files(tree.root, n as usize), expected);
+        assert_eq!(scanner::analyze(&tree, 0, n as usize).top_files, expected);
+    }
+    assert_eq!(tree.top_files(tree.root, usize::MAX), expected);
+    assert_eq!(scanner::analyze(&tree, 0, usize::MAX).top_files, expected);
+}
+
+#[test]
 fn test_ncdu_error_cases() {
     assert!(matches!(
         export_ncdu::read_ncdu(&b""[..]),

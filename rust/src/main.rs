@@ -430,9 +430,6 @@ fn parse_args(args: &[std::ffi::OsString]) -> ParseOutcome {
     if top_i64 < 1 {
         return ParseOutcome::Err("--top doit être >= 1".to_string());
     }
-    if top_i64 > 10_000 {
-        return ParseOutcome::Err("--top doit être <= 10000".to_string());
-    }
     if ssh_jobs_i64 < 1 {
         return ParseOutcome::Err("--ssh-jobs doit être >= 1".to_string());
     }
