@@ -127,7 +127,7 @@ impl Snapshot {
             if !redundant {
                 res.push(g);
             }
-            if res.len() >= limit * 2 {
+            if res.len() >= limit.saturating_mul(2) {
                 break;
             }
         }

@@ -15,6 +15,12 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
 
 #[test]
 fn test_scan_hardlinks_symlinks_perms() {
+    // Root ignores mode 0o000: the unreadable-dir assertions below cannot
+    // hold (error_count stays 0). Skip instead of failing in root containers.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("test ignoré : exécuté en root, un dossier 0o000 reste lisible");
+        return;
+    }
     let root = temp_dir("basic");
     fs::create_dir_all(root.join("sub")).unwrap();
     fs::write(root.join("a.bin"), vec![b'x'; 8192]).unwrap();
@@ -114,6 +120,32 @@ fn test_scan_hardlinks_symlinks_perms() {
 }
 
 #[test]
+fn test_large_top_matches_available_files() {
+    let input = concat!(
+        r#"[1,2,{},[{"name":"/root"},"#,
+        r#"{"name":"a","asize":100,"dsize":100},"#,
+        r#"{"name":"b","asize":200,"dsize":200}]]"#
+    );
+    let (tree, _) = export_ncdu::read_ncdu(input.as_bytes()).unwrap();
+    let expected = tree.top_files(tree.root, 20);
+    assert_eq!(expected.len(), 2);
+    for n in [10_001_u64, i64::MAX as u64] {
+        let args: Vec<std::ffi::OsString> = ["--top".to_string(), n.to_string()]
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        match crate::parse_args(&args) {
+            crate::ParseOutcome::Ok(cfg) => assert_eq!(cfg.top_n, n as usize),
+            _ => panic!("--top {n} should be accepted"),
+        }
+        assert_eq!(tree.top_files(tree.root, n as usize), expected);
+        assert_eq!(scanner::analyze(&tree, 0, n as usize).top_files, expected);
+    }
+    assert_eq!(tree.top_files(tree.root, usize::MAX), expected);
+    assert_eq!(scanner::analyze(&tree, 0, usize::MAX).top_files, expected);
+}
+
+#[test]
 fn test_ncdu_error_cases() {
     assert!(matches!(
         export_ncdu::read_ncdu(&b""[..]),
@@ -133,6 +165,20 @@ fn test_ncdu_error_cases() {
     ));
     assert!(matches!(
         export_ncdu::read_ncdu(&b"[1,2,{},[{\"name\":\"/\"}]] extra"[..]),
+        Err(NcduError::Format(_))
+    ));
+}
+
+#[test]
+fn test_ncdu_deep_nesting_rejected() {
+    // Unknown metadata values go through the recursive skipper: a crafted
+    // export must be rejected, not overflow the stack.
+    let mut s = String::from("[1,2,{\"x\":");
+    s.push_str(&"[".repeat(5000));
+    s.push_str(&"]".repeat(5000));
+    s.push_str("},{\"name\":\"/\"}]");
+    assert!(matches!(
+        export_ncdu::read_ncdu(s.as_bytes()),
         Err(NcduError::Format(_))
     ));
 }

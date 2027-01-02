@@ -394,6 +394,17 @@ impl<R: Read> JsonScanner<R> {
     }
 
     fn skip_value(&mut self) -> Result<(), NcduError> {
+        self.skip_value_at(0)
+    }
+
+    /// Depth-capped: unknown metadata values are attacker-controlled when the
+    /// export comes from a file or a remote host; unbounded recursion here
+    /// would let a crafted export overflow the stack.
+    fn skip_value_at(&mut self, depth: usize) -> Result<(), NcduError> {
+        const MAX_SKIP_DEPTH: usize = 100;
+        if depth > MAX_SKIP_DEPTH {
+            return Err(NcduError::Format("valeur JSON trop imbriquée".to_string()));
+        }
         match self.skip_ws()? {
             Some(b'"') => {
                 let _ = self.read_string()?;
@@ -413,7 +424,7 @@ impl<R: Read> JsonScanner<R> {
                     return Ok(());
                 }
                 loop {
-                    self.skip_value()?;
+                    self.skip_value_at(depth + 1)?;
                     match self.skip_ws()? {
                         Some(b',') => {
                             self.next_byte()?;
@@ -436,7 +447,7 @@ impl<R: Read> JsonScanner<R> {
                 loop {
                     let _ = self.read_string()?;
                     self.expect_byte(b':', "objet")?;
-                    self.skip_value()?;
+                    self.skip_value_at(depth + 1)?;
                     match self.skip_ws()? {
                         Some(b',') => {
                             self.next_byte()?;
@@ -918,7 +929,9 @@ fn aggregate_dir_in_arena(arena: &mut WorkerArena, id: NodeId) {
     let mut cur = arena.nodes[id.idx()].first_child;
     while !cur.is_none() {
         let c = arena.nodes[cur.idx()];
-        size += c.size;
+        // Saturating: a crafted export can carry dsize values near
+        // i64::MAX; wrapping would silently corrupt the aggregated totals.
+        size = size.saturating_add(c.size);
         if (c.flags & FLAG_IS_DIR) != 0 {
             files += c.file_count as i64;
             dirs += 1 + c.dir_count as i64;
@@ -931,7 +944,7 @@ fn aggregate_dir_in_arena(arena: &mut WorkerArena, id: NodeId) {
         cur = c.next_sibling;
     }
     let n = &mut arena.nodes[id.idx()];
-    n.size = n.own_size + size;
+    n.size = n.own_size.saturating_add(size);
     n.file_count = files as i32;
     n.dir_count = dirs as i32;
     if partial {
