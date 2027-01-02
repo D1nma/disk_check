@@ -5,7 +5,7 @@ self_check_report() {
   local -i rc=0
   local -a missing_cmds=()
 
-  echo "=== DISK EXPLORER :: SELF-CHECK ==="
+  echo "=== DFWHY :: SELF-CHECK ==="
 
   case "${PLATFORM:-}" in
     linux)  echo "[OK] Plateforme Linux détectée (${OSTYPE:-unknown})" ;;

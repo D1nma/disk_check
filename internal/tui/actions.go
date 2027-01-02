@@ -96,7 +96,7 @@ func (m Model) planText(now time.Time) string {
 	}
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
-	fmt.Fprintf(&b, "# Plan de nettoyage généré par disk-explorer %s le %s\n", textsafe.Clean(m.Version), now.Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, "# Plan de nettoyage généré par dfwhy %s le %s\n", textsafe.Clean(m.Version), now.Format("2006-01-02 15:04:05"))
 	if m.Root != nil {
 		fmt.Fprintf(&b, "# Hôte : %s — racine analysée : %s\n", textsafe.Clean(host), textsafe.Clean(m.Root.Path()))
 	}
@@ -145,7 +145,7 @@ func (m Model) writePlan() (string, error) {
 		dir = "."
 	}
 	now := time.Now()
-	name := filepath.Join(dir, "disk-explorer-plan-"+now.Format("2006-01-02_15-04-05")+".sh")
+	name := filepath.Join(dir, "dfwhy-plan-"+now.Format("2006-01-02_15-04-05")+".sh")
 	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o700)
 	if err != nil {
 		return "", err

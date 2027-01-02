@@ -193,7 +193,7 @@ impl Model {
             ver.push_str(&dim("lecture seule"));
         }
         let header = format!(
-            "DISK EXPLORER  {}  {} · {}{}",
+            "DFWHY  {}  {} · {}{}",
             clean_str(&format!("{}{}", self.host_prefix, self.path)),
             mode_label,
             sort_label,

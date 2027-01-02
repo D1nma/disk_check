@@ -78,7 +78,7 @@ pub(crate) struct Config {
 
 fn print_usage() {
     let mut err = io::stderr().lock();
-    let _ = writeln!(err, "Usage of disk-explorer:");
+    let _ = writeln!(err, "Usage of dfwhy:");
     let _ = writeln!(err, "  -exclude string      Chemin à ignorer (répétable)");
     let _ = writeln!(
         err,
@@ -86,7 +86,7 @@ fn print_usage() {
     );
     let _ = writeln!(
         err,
-        "  -import string       Lit un export JSON (ncdu ou disk-explorer, - = entrée standard)"
+        "  -import string       Lit un export JSON (ncdu ou dfwhy, - = entrée standard)"
     );
     let _ = writeln!(
         err,
@@ -1022,7 +1022,7 @@ fn main() -> ExitCode {
     };
 
     if cfg.show_version {
-        println!("disk-explorer {}", VERSION);
+        println!("{} {}", updater::program_name(), VERSION);
         return ExitCode::from(EXIT_OK);
     }
     if cfg.do_rollback {

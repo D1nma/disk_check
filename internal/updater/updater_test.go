@@ -170,3 +170,16 @@ func TestCheckEnabled(t *testing.T) {
 		t.Fatal("DISK_EXPLORER_NO_UPDATE must disable the check")
 	}
 }
+
+// Installed versions reject an update that does not answer "disk-explorer".
+func TestProgramName(t *testing.T) {
+	for argv0, want := range map[string]string{
+		"dfwhy": "dfwhy", "/usr/local/bin/dfwhy": "dfwhy", "dfwhy.go-backup": "dfwhy",
+		"disk-explorer": "disk-explorer", "/opt/dfwhy/disk-explorer-12.tmp": "disk-explorer",
+		"disk-explorer-rust-linux-amd64": "disk-explorer", "": "disk-explorer",
+	} {
+		if got := ProgramName(argv0); got != want {
+			t.Errorf("ProgramName(%q) = %q, want %q", argv0, got, want)
+		}
+	}
+}

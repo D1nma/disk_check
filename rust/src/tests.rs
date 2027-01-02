@@ -707,3 +707,23 @@ fn remote_parse_target_and_uname() {
         std::time::Duration::from_secs(90)
     );
 }
+
+/// Installed versions reject an update that does not answer "disk-explorer".
+#[test]
+fn test_program_name() {
+    for (argv0, want) in [
+        ("dfwhy", "dfwhy"),
+        ("/usr/local/bin/dfwhy", "dfwhy"),
+        ("dfwhy.go-backup", "dfwhy"),
+        ("disk-explorer", "disk-explorer"),
+        ("/opt/dfwhy/disk-explorer-12.tmp", "disk-explorer"),
+        ("disk-explorer-rust-linux-amd64", "disk-explorer"),
+        ("", "disk-explorer"),
+    ] {
+        assert_eq!(
+            crate::updater::program_name_for(argv0.as_ref()),
+            want,
+            "{argv0}"
+        );
+    }
+}

@@ -322,8 +322,19 @@ func selfUpdate(tag string, goFallback bool) error {
 	if p.RustFailed {
 		fmt.Fprintf(os.Stderr, "La version Rust de %s ne démarre pas sur ce système : version Go conservée\n", tag)
 	}
-	fmt.Fprintf(os.Stderr, "Mise à jour installée : relancez disk-explorer pour utiliser %s\n", tag)
+	fmt.Fprintf(os.Stderr, "Mise à jour installée : relancez %s pour utiliser %s\n", ProgramName(os.Args[0]), tag)
 	return nil
+}
+
+// ProgramName is the name printed by -version and in "run it again" messages.
+// Installed versions only accept an update that answers "disk-explorer <tag>",
+// and they run it as disk-explorer-*.tmp: only a binary called dfwhy may
+// answer with the new name.
+func ProgramName(argv0 string) string {
+	if strings.HasPrefix(filepath.Base(argv0), "dfwhy") {
+		return "dfwhy"
+	}
+	return "disk-explorer"
 }
 
 func downloadFile(url, dest string) error {

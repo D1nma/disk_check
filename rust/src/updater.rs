@@ -278,6 +278,23 @@ fn run_cancellable(
     }
 }
 
+/// Name printed by `-version` and in "run it again" messages. Installed
+/// versions only accept an update that answers `disk-explorer <tag>`, and they
+/// run it as `disk-explorer-*.tmp`: only a binary called dfwhy may answer with
+/// the new name.
+pub fn program_name() -> &'static str {
+    program_name_for(&std::env::args_os().next().unwrap_or_default())
+}
+
+pub(crate) fn program_name_for(argv0: &std::ffi::OsStr) -> &'static str {
+    let name = Path::new(argv0).file_name().unwrap_or_default();
+    if name.as_encoded_bytes().starts_with(b"dfwhy") {
+        "dfwhy"
+    } else {
+        "disk-explorer"
+    }
+}
+
 /// Last word on a glibc binary, once its checksum is verified: it must start
 /// here (loader, libgcc_s.so.1, symbols) and be the expected release.
 fn starts_here(path: &Path, tag: &str, cancel: &AtomicBool) -> bool {
@@ -417,7 +434,8 @@ pub fn self_update(tag: &str) -> Result<(), String> {
         return Err(e.to_string());
     }
     eprintln!(
-        "Mise à jour installée : relancez disk-explorer pour utiliser {}",
+        "Mise à jour installée : relancez {} pour utiliser {}",
+        program_name(),
         tag
     );
     Ok(())
@@ -545,7 +563,7 @@ pub fn rollback(exe: &Path) -> Result<(String, PathBuf), String> {
     .ok()
     .filter(|o| o.status.success())
     .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-    .filter(|v| v.starts_with("disk-explorer "))
+    .filter(|v| v.starts_with("disk-explorer ") || v.starts_with("dfwhy "))
     .ok_or_else(|| format!("la sauvegarde {} ne démarre pas", backup.display()))?;
 
     // The hold file comes first: Go must never run without it, or its next

@@ -104,6 +104,8 @@ bats tests/is_integer.bats --filter "is_integer: zero"
 
 **Every name printed is untrusted.** Always pass names, paths, process and container names through `textsafe.Clean` before writing them to a terminal or a report comment. The cleanup plan leaves out paths with control characters rather than quoting them.
 
+**The command is `dfwhy`, its contracts are still `disk-explorer`.** Release assets, `DISK_EXPLORER_*` variables, `disk_explorer_*` metrics, state and cache directories, `disk-explorer.sh` and the source layout keep the old name. `-version` answers `dfwhy <tag>` only when the executable is called `dfwhy*`: installed versions run an update as `disk-explorer-*.tmp` and reject it unless it answers `disk-explorer <tag>` (`ProgramName` in Go, `program_name` in Rust).
+
 **Snapshots drive growth and progress.** `cmd` loads the latest snapshot of (root, mode, excludes) before scanning (`ExpectedHint`, Δ column) and saves a new one after. `scanner.expectedEntries` uses statfs used-inode counts when the root is a mount point.
 
 **Remote and imported trees are read-only.** `tui.Model.Imported` disables delete, rescan, statfs and local hooks; `cmd` never wires `localHooks()` for them. The remote command is a single-quoted POSIX sh script with no `'` or `\` inside, so it works under any login shell; user values are validated by `remote.checkRemoteArg`.

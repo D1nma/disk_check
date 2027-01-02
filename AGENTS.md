@@ -1,4 +1,6 @@
-# Repository Guidelines — disk-explorer (disk_check)
+# Repository Guidelines — dfwhy, formerly disk-explorer (disk_check)
+
+**The command is `dfwhy`, its contracts are still `disk-explorer`.** Release assets, `DISK_EXPLORER_*` variables, `disk_explorer_*` metrics, state and cache directories, `disk-explorer.sh` and the source layout keep the old name. `-version` answers `dfwhy <tag>` only when the executable is called `dfwhy*`: installed versions run an update as `disk-explorer-*.tmp` and reject it unless it answers `disk-explorer <tag>` (`ProgramName` in Go, `program_name` in Rust).
 
 High-performance disk usage analyzer and interactive TUI written in Go with a standalone Bash bootstrap fallback and remote SSH scanning capabilities.
 

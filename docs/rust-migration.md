@@ -1,5 +1,9 @@
 # Moving Go installations to Rust
 
+The tool is now called `dfwhy`. Installations made before keep the command
+`disk-explorer`, used below; for a new one, read `dfwhy` in the commands and in
+the names of the files next to the executable. Release files keep the old name.
+
 Starting with v2.5.0, updating moves existing Go installations to Rust. v2.4.0 is already a bridge. Linux amd64 and arm64 only. Every other platform, and the binaries sent to
 remote hosts by the Go version, stay on Go.
 

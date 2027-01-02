@@ -206,7 +206,7 @@ func MigrationMessage(tag string) string {
 		exe = "disk-explorer"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "disk-explorer %s (version Rust) installé. Historique et options inchangés.\n", tag)
+	fmt.Fprintf(&b, "dfwhy %s (version Rust) installé. Historique et options inchangés.\n", tag)
 	fmt.Fprintf(&b, "Version Go conservée : %s\n", exe+backupSuffix)
 	fmt.Fprintf(&b, "Retour à la version Go : %s --rollback\n", exe)
 	if _, err := exec.LookPath("curl"); err != nil {
