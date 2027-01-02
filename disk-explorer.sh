@@ -30,8 +30,8 @@ fi
 #                (<dernier-tag>-<n>-g<hash>), sinon le hash court.
 #   BINARY_TAG : release dont try_go_binary télécharge le binaire Go — tag
 #                exact, sinon dernier tag atteignable ; vide = Bash seul.
-VERSION="v2.5.0-12-g413d9a5"
-BINARY_TAG="v2.5.0"
+VERSION="v2.6.0"
+BINARY_TAG="v2.6.0"
 REPO_URL="https://github.com/D1nma/disk_check"
 CACHE_DIR="${HOME}/.cache/disk-explorer/bin/${BINARY_TAG}"
 
