@@ -67,7 +67,7 @@ When reviewing, maintaining, or generating optimizations for this repository, Ju
 ### ⚡ 2. Performance & Optimisation Concurrente (Performance / Bolt)
 - **Parallel Scanning & Goroutine Pools**: File scanning must use bounded worker pools or semaphore channels to avoid spawning millions of goroutines and exhausting file descriptors.
 - **Directory listing**: on Linux the scanner parses `getdents64` itself and calls `newfstatat` directly (zero-copy, slab-interned names, per-worker buffers). Do **not** replace it with `filepath.Walk`/`WalkDir`/`os.ReadDir`: they are slower. Measure with `go test ./internal/scanner -bench BenchmarkScan -benchmem` before and after any change.
-- **Memory** is the scaling limit (~150 B per entry): keep `Node` compact (new per-node data goes in padding or in sparse maps on the scan result).
+- **Memory** is the scaling limit (Go: ~150 B per entry; Rust: 14 B plus the name, see `rust/src/tree.rs`): keep nodes compact (new per-node data goes in padding or in sparse maps on the scan result).
 - **Bubble Tea TUI Responsiveness**: Navigation and sorting of large directory trees (100k+ files) must remain O(1) or cached; do not block the Bubble Tea update loop with heavy computations.
 
 ### 🧩 3. Robustesse & Résilience (Reliability & Portability)

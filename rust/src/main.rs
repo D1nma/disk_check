@@ -12,6 +12,7 @@ mod snapshot;
 mod tests;
 mod textsafe;
 mod timeutil;
+mod tree;
 mod tui;
 mod updater;
 

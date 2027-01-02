@@ -802,7 +802,7 @@ impl Model {
 
     pub fn leave_dir(&mut self) {
         let parent = match &self.tree {
-            Some(tree) if !self.current.is_none() => tree.node(self.current).parent,
+            Some(tree) if !self.current.is_none() => tree.parent(self.current),
             _ => NodeId::NONE,
         };
         if parent.is_none() {
@@ -818,7 +818,7 @@ impl Model {
 
     pub fn reveal(&mut self, target: NodeId) {
         let parent = match &self.tree {
-            Some(tree) => tree.node(target).parent,
+            Some(tree) => tree.parent(target),
             None => NodeId::NONE,
         };
         if parent.is_none() {
@@ -865,14 +865,14 @@ impl Model {
             }
             let mut covered = false;
             let mut top = id;
-            let mut anc = tree.node(id).parent;
+            let mut anc = tree.parent(id);
             while !anc.is_none() {
                 if self.marks.contains(&anc) {
                     covered = true;
                     break;
                 }
                 top = anc;
-                anc = tree.node(anc).parent;
+                anc = tree.parent(anc);
             }
             if !covered && top == tree.root {
                 out.push(id);
@@ -1096,7 +1096,7 @@ impl Model {
             let mut cur = id;
             while !cur.is_none() && cur != self.current {
                 names.push(tree.name_bytes(cur).to_vec());
-                cur = tree.node(cur).parent;
+                cur = tree.parent(cur);
             }
             if cur == self.current && !names.is_empty() {
                 names.reverse();
@@ -1138,18 +1138,17 @@ impl Model {
             return;
         }
         let path_bytes = match &self.tree {
-            Some(t) if t.can_graft() => t.path_bytes(self.current),
-            Some(_) => {
-                self.set_status(
-                    "Trop de rescans dans cette session : relancez disk-explorer",
-                    true,
-                );
-                return;
-            }
+            Some(t) => t.path_bytes(self.current),
             None => return,
         };
         self.rescanning = true;
         match scanner::scan(&path_bytes, &self.scan_opts) {
+            Ok(fresh) if !self.tree.as_ref().is_some_and(|t| t.can_graft(&fresh.tree)) => {
+                self.set_status(
+                    "Trop de rescans dans cette session : relancez disk-explorer",
+                    true,
+                );
+            }
             Ok(fresh) => {
                 let below = self.marks_below_current();
                 if let Some(tree) = &mut self.tree {

@@ -1,5 +1,6 @@
 use std::io::{self, Write};
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,14 +126,20 @@ impl RawTerminal {
         let _ = out.flush();
     }
 
-    pub fn poll_key(&self, timeout: Duration) -> io::Result<Option<Key>> {
-        let mut pfd = libc::pollfd {
-            fd: self.tty_fd,
+    /// Wait for a key, for data on `wake`, or for the timeout.
+    pub fn poll_key(
+        &self,
+        timeout: Duration,
+        wake: Option<&UnixStream>,
+    ) -> io::Result<Option<Key>> {
+        // poll ignores a negative descriptor.
+        let mut pfds = [self.tty_fd, wake.map_or(-1, |w| w.as_raw_fd())].map(|fd| libc::pollfd {
+            fd,
             events: libc::POLLIN,
             revents: 0,
-        };
+        });
         let ms = timeout.as_millis().min(i32::MAX as u128) as libc::c_int;
-        let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, ms) };
         if rc < 0 {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::Interrupted {
@@ -140,7 +147,7 @@ impl RawTerminal {
             }
             return Err(err);
         }
-        if rc == 0 || (pfd.revents & libc::POLLIN) == 0 {
+        if rc == 0 || (pfds[0].revents & libc::POLLIN) == 0 {
             return Ok(None);
         }
 

@@ -252,6 +252,26 @@ The script alternates eight warm-cache runs and reports median completed-scan ti
 
 The automatic scanner starts with one background worker and grows the pool when it discovers parallel directory work. The maximum follows `GOMAXPROCS` (eight workers per CPU, capped at 64). Use `--scan-workers N` to set an upper bound of 1–64 for slower storage. Both modes limit the pool to the file descriptors available at scan start, reserving eight slots for the root worker and other I/O. Pass the same option to `benchmarks/compare_ncdu.py` to compare limits on your own machine.
 
+#### Rust version against ncdu 2
+
+`compare_ncdu.py` uses `ncdu -o /dev/null`, which writes entries out without keeping them. To compare the tree both tools keep in memory, `compare_tui.py` opens each one in a terminal and stops when the finished scan is displayed:
+
+```bash
+python3 benchmarks/compare_tui.py /path/to/directory \
+    "ncdu=ncdu --ignore-config -0" "disk-explorer=disk-explorer --no-snapshot"
+```
+
+| Medians of 15 runs, amd64, 4 CPUs, ext4, warm cache | disk-explorer (glibc) | disk-explorer (musl) | ncdu 2.13 | ncdu 1.19 |
+|---|---:|---:|---:|---:|
+| 203,702 entries: time | 153 ms | 165 ms | 154 ms | 556 ms |
+| 203,702 entries: peak memory | 13.2 MiB | 10.6 MiB | 15.1 MiB | 26.0 MiB |
+| 1,002,041 entries: time | 441 ms | 450 ms | 470 ms | 1,797 ms |
+| 1,002,041 entries: peak memory | 42.1 MiB | 40.6 MiB | 50.3 MiB | 112.7 MiB |
+
+With a warm cache, almost all the time is spent in the kernel, so the multithreaded tools are close. With an empty cache, the first tree takes 299 ms with `--summary` against 477 ms for `ncdu -t4 -o /dev/null` (medians of 8 runs).
+
+The Rust scanner uses four threads per CPU, capped at 64; `--scan-workers N` sets another limit.
+
 For scanner-only Go measurements of wide and deep trees, run `go test ./internal/scanner -run '^$' -bench BenchmarkScan -benchmem`.
 
 ---

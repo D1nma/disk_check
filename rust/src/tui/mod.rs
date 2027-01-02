@@ -4,6 +4,8 @@ pub mod term;
 mod tests;
 pub mod view;
 
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -50,6 +52,63 @@ enum BgMsg {
     },
 }
 
+/// Messages of the background threads. Sending one also writes to a pipe that
+/// the event loop polls with the keyboard, so it is handled without delay.
+#[derive(Clone)]
+struct Tx {
+    msgs: mpsc::Sender<BgMsg>,
+    wake: Option<Arc<UnixStream>>,
+}
+
+impl Tx {
+    fn send(&self, msg: BgMsg) -> Result<(), ()> {
+        self.msgs.send(msg).map_err(drop)?;
+        if let Some(w) = &self.wake {
+            // A full pipe already wakes the loop.
+            let _ = (&**w).write(&[0]);
+        }
+        Ok(())
+    }
+}
+
+struct Rx {
+    msgs: mpsc::Receiver<BgMsg>,
+    wake: Option<UnixStream>,
+}
+
+impl Rx {
+    fn try_recv(&self) -> Result<BgMsg, mpsc::TryRecvError> {
+        self.msgs.try_recv()
+    }
+
+    /// Forget past wake-ups. Done before reading the messages, so that one sent
+    /// meanwhile wakes the loop again.
+    fn clear_wake(&self) {
+        if let Some(w) = &self.wake {
+            let mut buf = [0u8; 64];
+            while matches!((&*w).read(&mut buf), Ok(n) if n > 0) {}
+        }
+    }
+}
+
+fn channel() -> (Tx, Rx) {
+    let (tx, rx) = mpsc::channel();
+    // Without a pipe, messages wait for the next turn of the loop (50 ms).
+    let (out, wake) = match UnixStream::pair() {
+        Ok((a, b)) if a.set_nonblocking(true).is_ok() && b.set_nonblocking(true).is_ok() => {
+            (Some(Arc::new(a)), Some(b))
+        }
+        _ => (None, None),
+    };
+    (
+        Tx {
+            msgs: tx,
+            wake: out,
+        },
+        Rx { msgs: rx, wake },
+    )
+}
+
 /// Background update download. Cancelling kills curl, and the thread then
 /// removes the partial file before ending.
 struct Download {
@@ -58,7 +117,7 @@ struct Download {
 }
 
 impl Download {
-    fn start(base: String, tag: String, dir: PathBuf, tx: mpsc::Sender<BgMsg>) -> Self {
+    fn start(base: String, tag: String, dir: PathBuf, tx: Tx) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         let handle = thread::spawn(move || {
@@ -78,7 +137,7 @@ impl Download {
 
 /// Leaving the TUI: unless an install was accepted, no download may keep
 /// running and no downloaded file may stay on disk.
-fn discard_update(m: &Model, rx: &mpsc::Receiver<BgMsg>, dl: Option<Download>) {
+fn discard_update(m: &Model, rx: &Rx, dl: Option<Download>) {
     if let Some(dl) = dl {
         dl.cancel();
         let _ = dl.handle.join();
@@ -96,12 +155,7 @@ fn discard_update(m: &Model, rx: &mpsc::Receiver<BgMsg>, dl: Option<Download>) {
     }
 }
 
-fn run_loop(
-    mut m: Model,
-    rx: mpsc::Receiver<BgMsg>,
-    tx: mpsc::Sender<BgMsg>,
-    updates: bool,
-) -> (u8, String) {
+fn run_loop(mut m: Model, rx: Rx, tx: Tx, updates: bool) -> (u8, String) {
     let raw = match RawTerminal::enter() {
         Ok(r) => r,
         Err(e) => {
@@ -143,6 +197,7 @@ fn run_loop(
     loop {
         // Drain background messages
         let mut dirty = false;
+        rx.clear_wake();
         while let Ok(msg) = rx.try_recv() {
             dirty = true;
             match msg {
@@ -257,7 +312,7 @@ fn run_loop(
             let _ = raw.draw(&m.view());
         }
 
-        match raw.poll_key(Duration::from_millis(50)) {
+        match raw.poll_key(Duration::from_millis(50), rx.wake.as_ref()) {
             Ok(Some(key)) => {
                 match m.handle_key(key) {
                     Action::Quit | Action::InstallUpdate => break,
@@ -323,7 +378,7 @@ pub fn run_local(cfg: &Config, opts: ScanOptions) -> u8 {
     );
     m.progress.expected = expected;
 
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = channel();
     let scan_path = cfg.path.clone();
     let hist_store = hist.store;
     let hist_id = hist.id;
@@ -373,7 +428,7 @@ pub fn run_from_source(cfg: &Config, src: Source) -> u8 {
         src.disk,
     );
     m.load_scan(src.res, src.disk);
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = channel();
     let (code, pending) = run_loop(m, rx, tx, false);
     finish_update(code, pending)
 }
@@ -396,7 +451,7 @@ pub fn run_remote(cfg: &Config, target: Target) -> u8 {
         DiskInfo::default(),
     );
 
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = channel();
     let cfg_clone = cfg.clone();
     let tx_remote = tx.clone();
     thread::spawn(move || {
