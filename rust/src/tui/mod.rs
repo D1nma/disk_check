@@ -1,8 +1,8 @@
 pub mod model;
 pub mod term;
-pub mod view;
 #[cfg(test)]
 mod tests;
+pub mod view;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,18 +14,40 @@ use crate::display::DiskInfo;
 use crate::remote::Target;
 use crate::scanner::{self, ScanOptions};
 use crate::snapshot::{self, Snapshot};
-use crate::{get_disk_info, load_history, remote_source, Config, Source, EXIT_FATAL, EXIT_OK, VERSION};
+use crate::{
+    get_disk_info, load_history, remote_source, Config, Source, EXIT_FATAL, EXIT_OK, VERSION,
+};
 
 use model::{Action, Model};
 use term::{terminal_size, RawTerminal};
 
+// Messages are moved once per event through a channel; boxing the large
+// variant would complicate every send/receive site.
+#[allow(clippy::large_enum_variant)]
 enum BgMsg {
-    Progress { current: String, elapsed: Duration },
-    Done { res: Result<(scanner::ScanResult, DiskInfo), String> },
-    Activity { gen: u64, path: String, lines: Vec<String> },
-    Fill { path: String, text: String },
-    UpdateAvailable { tag: String },
-    UpdatePrefetched { file: String, err: Option<String> },
+    Progress {
+        current: String,
+        elapsed: Duration,
+    },
+    Done {
+        res: Result<(scanner::ScanResult, DiskInfo), String>,
+    },
+    Activity {
+        gen: u64,
+        path: String,
+        lines: Vec<String>,
+    },
+    Fill {
+        path: String,
+        text: String,
+    },
+    UpdateAvailable {
+        tag: String,
+    },
+    UpdatePrefetched {
+        file: String,
+        err: Option<String>,
+    },
 }
 
 /// Background update download. Cancelling kills curl, and the thread then
@@ -74,7 +96,12 @@ fn discard_update(m: &Model, rx: &mpsc::Receiver<BgMsg>, dl: Option<Download>) {
     }
 }
 
-fn run_loop(mut m: Model, rx: mpsc::Receiver<BgMsg>, tx: mpsc::Sender<BgMsg>, updates: bool) -> (u8, String) {
+fn run_loop(
+    mut m: Model,
+    rx: mpsc::Receiver<BgMsg>,
+    tx: mpsc::Sender<BgMsg>,
+    updates: bool,
+) -> (u8, String) {
     let raw = match RawTerminal::enter() {
         Ok(r) => r,
         Err(e) => {
@@ -268,7 +295,9 @@ fn finish_update(code: u8, pending: String) -> u8 {
     }
     println!("Mise à jour installée — relance de disk-explorer…");
     use std::os::unix::process::CommandExt;
-    let err = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).exec();
+    let err = std::process::Command::new(&exe)
+        .args(std::env::args_os().skip(1))
+        .exec();
     eprintln!(
         "Erreur au redémarrage ({}) — relancez disk-explorer manuellement",
         err

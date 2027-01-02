@@ -50,7 +50,7 @@ pub fn local_tm(unix_sec: i64) -> LocalTm {
             hour: tm.tm_hour,
             min: tm.tm_min,
             sec: tm.tm_sec,
-            gmtoff: tm.tm_gmtoff as i64,
+            gmtoff: tm.tm_gmtoff,
         }
     }
 }

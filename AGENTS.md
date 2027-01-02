@@ -13,7 +13,10 @@ High-performance disk usage analyzer and interactive TUI written in Go with a st
   - `snapshot/`, `reconcile/`, `live/`, `annotate/`, `export/`, `remote/`, `textsafe/`: scan history, df-vs-scan, live activity, path annotations, ncdu/Prometheus formats, agentless SSH scans, terminal-safe names (see `CLAUDE.md` for the full table — it is the reference).
 - **Bash implementation** (`src/`):
   - Modular scripts assembled by `build.sh` into the single-file distributable `disk-explorer.sh`.
-- **Tests**: Go unit tests beside packages (`*_test.go`), Bash smoke tests in `tests/run_tests.sh`.
+- **Rust implementation** (`rust/`):
+  - Standalone Cargo project (binary `disk-explorer`, sources in `rust/src/`, unit tests in `rust/src/tests.rs` and `rust/src/tui/tests.rs`): a full port of the Go implementation — scanner, TUI, snapshot/reconcile/live, ncdu/Prometheus export, SSH remote scans, self-updater.
+  - Since v2.5.0 the Rust binary is the distributed one (release assets `disk-explorer-rust-*`); the Go implementation is kept in tree and the self-updater migrates Go installs to Rust (`rust-switch`). Keep behaviour in parity: a fix that changes semantics must be applied to both implementations, or the divergence documented.
+- **Tests**: Go unit tests beside packages (`*_test.go`), Bash smoke tests in `tests/run_tests.sh`, Rust unit tests (see §2).
 
 ---
 
@@ -28,6 +31,17 @@ tests/run_tests.sh             # Run Bash smoke tests
 ```
 
 *Note: Always run `./build.sh` after editing files in `src/`: `disk-explorer.sh` is generated (there is no embedded Go asset). CI fails when it is stale.*
+
+### Rust Build & Verification (Mandatory before opening PR)
+```bash
+cargo build --manifest-path rust/Cargo.toml              # Build the Rust binary locally
+cargo test --manifest-path rust/Cargo.toml --locked      # Unit tests (default configuration)
+cargo test --manifest-path rust/Cargo.toml --locked --features test-update-url  # Unit tests (update-URL configuration)
+cargo fmt --manifest-path rust/Cargo.toml --check        # Formatting gate (CI-enforced)
+cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets -- -D warnings  # Lint gate (CI-enforced)
+```
+
+*Note: `cargo fmt` and `cargo clippy -D warnings` are gated in CI (job `rust`), exactly like `gofmt`/`vet` on the Go side: run both before pushing any change under `rust/`.*
 
 ---
 

@@ -128,9 +128,13 @@ pub fn summary<W: Write>(w: &mut W, d: &SummaryData<'_>) -> io::Result<()> {
         .children(root_id)
         .filter(|&c| d.tree.node(c).is_dir())
         .collect();
-    entries.sort_by(|&a, &b| d.tree.node(b).size.cmp(&d.tree.node(a).size));
+    entries.sort_by_key(|&a| std::cmp::Reverse(d.tree.node(a).size));
 
-    let mut ann = if d.annotate { Some(crate::annotate::Annotator::new("/")) } else { None };
+    let mut ann = if d.annotate {
+        Some(crate::annotate::Annotator::new("/"))
+    } else {
+        None
+    };
     let mut note_for = |id: NodeId, is_dir: bool| -> String {
         if let Some(ref mut a) = ann {
             let p = d.tree.path_bytes(id);
@@ -197,7 +201,7 @@ pub fn append_json_string(dst: &mut Vec<u8>, s: &[u8]) {
     let mut i = 0;
     while i < s.len() {
         let c = s[i];
-        if c >= 0x20 && c < 0x7f && c != b'"' && c != b'\\' {
+        if (0x20..0x7f).contains(&c) && c != b'"' && c != b'\\' {
             dst.push(c);
             i += 1;
             continue;
@@ -248,7 +252,13 @@ fn append_go_json_string(dst: &mut Vec<u8>, s: &[u8]) {
     let mut i = 0;
     while i < s.len() {
         let c = s[i];
-        if c >= 0x20 && c < 0x7f && c != b'"' && c != b'\\' && c != b'<' && c != b'>' && c != b'&' {
+        if (0x20..0x7f).contains(&c)
+            && c != b'"'
+            && c != b'\\'
+            && c != b'<'
+            && c != b'>'
+            && c != b'&'
+        {
             dst.push(c);
             i += 1;
             continue;
@@ -370,7 +380,11 @@ pub fn summary_json<W: Write>(w: &mut W, d: &SummaryData<'_>) -> io::Result<()> 
                 out.extend_from_slice(b"    {\n      \"path\": ");
                 append_go_json_string(&mut out, &g.path);
                 out.extend_from_slice(
-                    format!(",\n      \"delta_bytes\": {},\n      \"bytes\": {}", g.delta, g.size).as_bytes(),
+                    format!(
+                        ",\n      \"delta_bytes\": {},\n      \"bytes\": {}",
+                        g.delta, g.size
+                    )
+                    .as_bytes(),
                 );
                 if !g.exact {
                     out.extend_from_slice(b",\n      \"new\": true");
@@ -386,7 +400,7 @@ pub fn summary_json<W: Write>(w: &mut W, d: &SummaryData<'_>) -> io::Result<()> 
         .children(root_id)
         .filter(|&c| d.tree.node(c).is_dir())
         .collect();
-    dirs.sort_by(|&a, &b| d.tree.node(b).size.cmp(&d.tree.node(a).size));
+    dirs.sort_by_key(|&a| std::cmp::Reverse(d.tree.node(a).size));
     let top_dirs: Vec<NodeId> = dirs.into_iter().take(d.top_n).collect();
 
     if top_dirs.is_empty() {
@@ -471,7 +485,9 @@ pub fn tree_view<W: Write>(w: &mut W, tree: &Tree, max_depth: usize) -> io::Resu
         textsafe::clean_bytes(&root_path)
     )?;
     let root_size = display_size(tree.node(root_id));
-    print_node(&mut bw, tree, root_id, root_size, "", 0, true, false, max_depth)?;
+    print_node(
+        &mut bw, tree, root_id, root_size, "", 0, true, false, max_depth,
+    )?;
     bw.flush()
 }
 
@@ -501,7 +517,11 @@ fn print_node<W: Write>(
     };
     let slash = if n.is_dir() { "/" } else { "" };
     let branch = if depth > 0 {
-        if is_last { "└── " } else { "├── " }
+        if is_last {
+            "└── "
+        } else {
+            "├── "
+        }
     } else {
         ""
     };
@@ -525,7 +545,7 @@ fn print_node<W: Write>(
     if kids.is_empty() {
         return Ok(());
     }
-    kids.sort_by(|&a, &b| display_size(tree.node(b)).cmp(&display_size(tree.node(a))));
+    kids.sort_by_key(|&a| std::cmp::Reverse(display_size(tree.node(a))));
     let child_prefix = if depth > 0 {
         if is_last {
             format!("{}    ", prefix)

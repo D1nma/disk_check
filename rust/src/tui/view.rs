@@ -62,8 +62,8 @@ fn mark_style(s: &str) -> String {
 
 pub fn render_bar(filled: i64, total: i64, width: usize) -> String {
     let total = if total <= 0 { 1 } else { total };
-    let n = ((filled.max(0) as i128) * (width as i128) / (total as i128))
-        .clamp(0, width as i128) as usize;
+    let n = ((filled.max(0) as i128) * (width as i128) / (total as i128)).clamp(0, width as i128)
+        as usize;
     let mut s = String::with_capacity(width * 3);
     for _ in 0..n {
         s.push('█');
@@ -175,7 +175,11 @@ impl Model {
         } else {
             format!("{} ↓", sort_name)
         };
-        let mode_label = if self.same_device { "PARTITION" } else { "TOUT" };
+        let mode_label = if self.same_device {
+            "PARTITION"
+        } else {
+            "TOUT"
+        };
         let mut ver = String::new();
         if !self.version.is_empty() && self.version != "dev" {
             ver.push_str("  ");
@@ -242,10 +246,7 @@ impl Model {
                     let mut here = dim(&format!("  {}", parts.join("  ")));
                     if self.error_count > 0 {
                         here.push_str("  ");
-                        here.push_str(&yellow(&format!(
-                            "⚠ {} illisible(s) [e]",
-                            self.error_count
-                        )));
+                        here.push_str(&yellow(&format!("⚠ {} illisible(s) [e]", self.error_count)));
                     }
                     if self.filter_active || !self.filter.is_empty() {
                         let flt = if self.filter_active {
@@ -432,7 +433,10 @@ impl Model {
         let w = self.view_width();
         let header = self.header_lines();
         let footer = self.footer_lines();
-        let visible = self.height.saturating_sub(header.len() + footer.len()).max(1);
+        let visible = self
+            .height
+            .saturating_sub(header.len() + footer.len())
+            .max(1);
 
         let mut body = if self.state == State::Scanning {
             self.progress_lines()
@@ -619,11 +623,19 @@ impl Model {
             }
             ViewMode::TopFiles => {
                 let files = self.current_top_files();
-                title = format!("PLUS GROS FICHIERS sous {} ({})", clean_str(&self.path), files.len());
+                title = format!(
+                    "PLUS GROS FICHIERS sous {} ({})",
+                    clean_str(&self.path),
+                    files.len()
+                );
                 if let Some(tree) = &self.tree {
                     for &fid in &files {
                         let f = tree.node(fid);
-                        let mark = if self.marks.contains(&fid) { "★ " } else { "  " };
+                        let mark = if self.marks.contains(&fid) {
+                            "★ "
+                        } else {
+                            "  "
+                        };
                         let rel = relative_to(tree, self.current, fid);
                         items.push(format!(
                             "{}{:>10}  {}",
@@ -683,7 +695,9 @@ impl Model {
                     }
                 }
                 if items.is_empty() {
-                    items.push("  (aucun élément marqué — appuyez sur Espace dans la liste)".to_string());
+                    items.push(
+                        "  (aucun élément marqué — appuyez sur Espace dans la liste)".to_string(),
+                    );
                 }
             }
             ViewMode::Why => {
@@ -694,7 +708,10 @@ impl Model {
                 };
             }
             ViewMode::Activity => {
-                title = format!("ACTIVITÉ EN DIRECT (rafraîchie toutes les 2 s) — {}", clean_str(&self.path));
+                title = format!(
+                    "ACTIVITÉ EN DIRECT (rafraîchie toutes les 2 s) — {}",
+                    clean_str(&self.path)
+                );
                 items = match &self.act_lines {
                     Some(l) => l.clone(),
                     None => vec!["  Première mesure… les débits apparaissent au relevé suivant (2 s), les fichiers au troisième.".to_string()],
@@ -710,8 +727,8 @@ impl Model {
             ViewMode::TopFiles | ViewMode::Errors | ViewMode::Marks
         );
         let end = (self.over_off + rows).min(items.len());
-        for i in self.over_off..end {
-            let l = &items[i];
+        for (off, l) in items[self.over_off..end].iter().enumerate() {
+            let i = self.over_off + off;
             if selectable && i == self.over_sel {
                 let trimmed = l.strip_prefix(' ').unwrap_or(l);
                 lines.push(selected(&format!(">{}", trimmed)));

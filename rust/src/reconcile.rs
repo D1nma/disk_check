@@ -324,7 +324,9 @@ pub fn lines(r: &Report, mut top: usize) -> Vec<String> {
     }
 
     if r.unreadable == 1 {
-        out.push("  1 dossier illisible : sa taille manque au scan → relancer avec sudo".to_string());
+        out.push(
+            "  1 dossier illisible : sa taille manque au scan → relancer avec sudo".to_string(),
+        );
     } else if r.unreadable > 1 {
         out.push(format!(
             "  {} dossiers illisibles : leur taille manque au scan → relancer avec sudo",
@@ -492,7 +494,10 @@ fn snapshot_hint(fs: &FsInfo) -> String {
         "btrfs" => format!("btrfs subvolume list -s {}", safe(&fs.mount_point)),
         "zfs" => {
             if !fs.source.is_empty() {
-                format!("zfs list -t snapshot -o name,used -r {}", textsafe::clean_str(&fs.source))
+                format!(
+                    "zfs list -t snapshot -o name,used -r {}",
+                    textsafe::clean_str(&fs.source)
+                )
             } else {
                 "zfs list -t snapshot -o name,used".to_string()
             }
@@ -522,7 +527,10 @@ fn reserved_line(fs: &FsInfo) -> Option<String> {
         return None;
     }
     let pct = if fs.total > 0 {
-        format!("{} — ", percent((fs.reserved as f64) * 100.0 / (fs.total as f64)))
+        format!(
+            "{} — ",
+            percent((fs.reserved as f64) * 100.0 / (fs.total as f64))
+        )
     } else {
         String::new()
     };

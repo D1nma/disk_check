@@ -254,7 +254,8 @@ impl Tree {
     /// Look up a descendant of `dir` by its names, outermost first.
     pub fn descend(&self, dir: NodeId, names: &[Vec<u8>]) -> Option<NodeId> {
         names.iter().try_fold(dir, |cur, name| {
-            self.children(cur).find(|&c| self.name_bytes(c) == name.as_slice())
+            self.children(cur)
+                .find(|&c| self.name_bytes(c) == name.as_slice())
         })
     }
 
@@ -486,7 +487,6 @@ impl<'a> Iterator for ChildIter<'a> {
     }
 }
 
-
 /// Exact port of Go's container/heap over fileHeap (min-heap by size)
 /// so tie-breaking on equal file sizes matches Go byte-for-byte.
 struct GoFileHeap {
@@ -495,12 +495,18 @@ struct GoFileHeap {
 
 impl GoFileHeap {
     fn with_capacity(cap: usize) -> Self {
-        Self { data: Vec::with_capacity(cap) }
+        Self {
+            data: Vec::with_capacity(cap),
+        }
     }
     #[inline]
-    fn len(&self) -> usize { self.data.len() }
+    fn len(&self) -> usize {
+        self.data.len()
+    }
     #[inline]
-    fn min_size(&self) -> i64 { self.data[0].0 }
+    fn min_size(&self) -> i64 {
+        self.data[0].0
+    }
     #[inline]
     fn push(&mut self, size: i64, id: NodeId) {
         self.data.push((size, id));
@@ -529,7 +535,9 @@ impl GoFileHeap {
         let mut i = i0;
         loop {
             let j1 = 2 * i + 1;
-            if j1 >= n { break; }
+            if j1 >= n {
+                break;
+            }
             let mut j = j1;
             let j2 = j1 + 1;
             if j2 < n && self.data[j2].0 < self.data[j1].0 {
@@ -597,6 +605,9 @@ pub fn analyze(tree: &Tree, recent_since: i64, top_n: usize) -> Analysis {
     let mut error_count = 0usize;
     let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(top_n + 1);
 
+    // Accumulators passed explicitly (Go port, hot path): a context struct
+    // would churn the two recursive walkers for no behavioural gain.
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         tree: &Tree,
         id: NodeId,
@@ -637,7 +648,16 @@ pub fn analyze(tree: &Tree, recent_since: i64, top_n: usize) -> Analysis {
         }
         let mut rec = 0i64;
         for c in tree.children(id) {
-            rec += walk(tree, c, recent_since, top_n, heap, recent, errors, error_count);
+            rec += walk(
+                tree,
+                c,
+                recent_since,
+                top_n,
+                heap,
+                recent,
+                errors,
+                error_count,
+            );
         }
         if rec > 0 {
             recent.insert(id, rec);
@@ -730,7 +750,7 @@ fn is_kern_fs(fs_type: i64) -> bool {
         | 0x64626720    // DEBUGFS_MAGIC
         | 0x74726163    // TRACEFS_MAGIC
         | 0x6165676c    // PSTOREFS_MAGIC
-        | 0x1cd1        // DEVPTS_SUPER_MAGIC
+        | 0x1cd1 // DEVPTS_SUPER_MAGIC
     )
 }
 
@@ -766,12 +786,12 @@ fn join_path_vec(dir: &[u8], name: &[u8]) -> Vec<u8> {
 
 #[inline]
 fn stat_mtime_sec(st: &libc::stat) -> i64 {
-    st.st_mtime as i64
+    st.st_mtime
 }
 
 #[inline]
 fn stat_blocks_bytes(st: &libc::stat) -> i64 {
-    (st.st_blocks as i64) * 512
+    st.st_blocks * 512
 }
 
 fn cstr_from_bytes(b: &[u8]) -> Result<CString, i32> {
@@ -897,7 +917,9 @@ fn open_dir_fd(path: &[u8]) -> Result<libc::c_int, i32> {
         )
     };
     if fd < 0 {
-        Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO))
+        Err(std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO))
     } else {
         Ok(fd)
     }
@@ -913,7 +935,9 @@ fn openat_dir_fd(parent_fd: libc::c_int, name_cstr: &[u8]) -> Result<libc::c_int
         )
     };
     if fd < 0 {
-        Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO))
+        Err(std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO))
     } else {
         Ok(fd)
     }
@@ -938,7 +962,9 @@ fn list_dir_fd(
     unsafe {
         let mut st: libc::stat = std::mem::zeroed();
         if libc::fstat(fd, &mut st) != 0 {
-            return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO));
+            return Err(std::io::Error::last_os_error()
+                .raw_os_error()
+                .unwrap_or(libc::EIO));
         }
         info.size = stat_blocks_bytes(&st);
         info.dev = st.st_dev as u64;
@@ -946,7 +972,9 @@ fn list_dir_fd(
         if want_statfs {
             let mut stfs: libc::statfs = std::mem::zeroed();
             if libc::fstatfs(fd, &mut stfs) != 0 {
-                return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO));
+                return Err(std::io::Error::last_os_error()
+                    .raw_os_error()
+                    .unwrap_or(libc::EIO));
             }
             info.fs_type = stfs.f_type as i64;
         }
@@ -967,7 +995,9 @@ fn list_dir_fd(
                 scratch.dirent_buf.len(),
             );
             if n < 0 {
-                return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO));
+                return Err(std::io::Error::last_os_error()
+                    .raw_os_error()
+                    .unwrap_or(libc::EIO));
             }
             if n == 0 {
                 break;
@@ -1000,7 +1030,9 @@ fn list_dir_fd(
 
                 let mut cst: libc::stat = std::mem::zeroed();
                 if libc::fstatat(fd, name_ptr, &mut cst, libc::AT_SYMLINK_NOFOLLOW) != 0 {
-                    let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
+                    let e = std::io::Error::last_os_error()
+                        .raw_os_error()
+                        .unwrap_or(libc::EIO);
                     if e != libc::ENOENT {
                         info.stat_errs += 1;
                         if info.stat_errno == 0 {
@@ -1055,7 +1087,9 @@ fn list_dir_path(
     unsafe {
         let dir = libc::opendir(cpath.as_ptr());
         if dir.is_null() {
-            return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO));
+            return Err(std::io::Error::last_os_error()
+                .raw_os_error()
+                .unwrap_or(libc::EIO));
         }
         let fd = libc::dirfd(dir);
         let mut st: libc::stat = std::mem::zeroed();
@@ -1079,7 +1113,9 @@ fn list_dir_path(
             }
             let mut cst: libc::stat = std::mem::zeroed();
             if libc::fstatat(fd, name_ptr, &mut cst, libc::AT_SYMLINK_NOFOLLOW) != 0 {
-                let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
+                let e = std::io::Error::last_os_error()
+                    .raw_os_error()
+                    .unwrap_or(libc::EIO);
                 if e != libc::ENOENT {
                     info.stat_errs += 1;
                     if info.stat_errno == 0 {
@@ -1139,8 +1175,14 @@ pub fn scan(root_path: &[u8], opts: &ScanOptions) -> Result<ScanResult, String> 
     let mut root_st: libc::stat = unsafe { std::mem::zeroed() };
     let lstat_rc = unsafe { libc::lstat(c_abs.as_ptr(), &mut root_st) };
     if lstat_rc != 0 {
-        let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
-        return Err(format!("{} : {}", String::from_utf8_lossy(&abs), describe_errno(e)));
+        let e = std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO);
+        return Err(format!(
+            "{} : {}",
+            String::from_utf8_lossy(&abs),
+            describe_errno(e)
+        ));
     }
 
     let root_dev = root_st.st_dev as u64;
@@ -1638,6 +1680,7 @@ fn aggregate_tree(
     let mut dev_bytes: HashMap<u64, i64> = HashMap::new();
     let mut recent: HashMap<NodeId, i64> = HashMap::new();
 
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         tree: &mut Tree,
         id: NodeId,
@@ -1683,7 +1726,16 @@ fn aggregate_tree(
         let mut child = first_child;
         while !child.is_none() {
             let next = tree.node(child).next_sibling;
-            rec += walk(tree, child, dev, mount_devs, recent_since, top_h, dev_bytes, recent);
+            rec += walk(
+                tree,
+                child,
+                dev,
+                mount_devs,
+                recent_since,
+                top_h,
+                dev_bytes,
+                recent,
+            );
             let cn = tree.node(child);
             sz += cn.size;
             if cn.is_dir() {
@@ -1743,7 +1795,13 @@ fn chain(tree: &Tree, mut id: NodeId, buf: &mut Vec<NodeId>) {
     buf.reverse();
 }
 
-fn compare_paths(tree: &Tree, a: NodeId, b: NodeId, buf_a: &mut Vec<NodeId>, buf_b: &mut Vec<NodeId>) -> Ordering {
+fn compare_paths(
+    tree: &Tree,
+    a: NodeId,
+    b: NodeId,
+    buf_a: &mut Vec<NodeId>,
+    buf_b: &mut Vec<NodeId>,
+) -> Ordering {
     chain(tree, a, buf_a);
     chain(tree, b, buf_b);
     let len = buf_a.len().min(buf_b.len());
@@ -1791,7 +1849,10 @@ fn attribute_hardlinks(tree: &mut Tree, links: &mut [LinkRef]) -> HashMap<NodeId
     let mut start = 0;
     while start < links.len() {
         let mut end = start + 1;
-        while end < links.len() && links[end].dev == links[start].dev && links[end].ino == links[start].ino {
+        while end < links.len()
+            && links[end].dev == links[start].dev
+            && links[end].ino == links[start].ino
+        {
             end += 1;
         }
         let group = &links[start..end];

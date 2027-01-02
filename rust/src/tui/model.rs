@@ -210,7 +210,11 @@ impl Model {
             error_count: 0,
             top_files_cache: None,
             prev,
-            annotator: if imported { None } else { Some(RefCell::new(Annotator::new(""))) },
+            annotator: if imported {
+                None
+            } else {
+                Some(RefCell::new(Annotator::new("")))
+            },
             marks: HashSet::new(),
             mark_order: Vec::new(),
             over_sel: 0,
@@ -308,11 +312,7 @@ impl Model {
             ord.then_with(|| tree.name_bytes(a).cmp(tree.name_bytes(b)))
         });
 
-        self.max_size = list
-            .iter()
-            .map(|&id| tree.node(id).size)
-            .max()
-            .unwrap_or(0);
+        self.max_size = list.iter().map(|&id| tree.node(id).size).max().unwrap_or(0);
         self.entries = list;
         if self.entries.is_empty() {
             self.selected = 0;
@@ -519,7 +519,7 @@ impl Model {
             }
             Key::Enter | Key::Right | Key::Char('l') => {
                 if let Some(&id) = self.entries.get(self.selected) {
-                    let is_dir = self.tree.as_ref().map_or(false, |t| t.node(id).is_dir());
+                    let is_dir = self.tree.as_ref().is_some_and(|t| t.node(id).is_dir());
                     if is_dir {
                         self.enter_dir(id);
                     }
@@ -733,10 +733,8 @@ impl Model {
                     self.mode = ViewMode::List;
                 }
             }
-            ViewMode::Activity => {
-                if key == Key::Char('a') {
-                    self.mode = ViewMode::List;
-                }
+            ViewMode::Activity if key == Key::Char('a') => {
+                self.mode = ViewMode::List;
             }
             _ => {}
         }
@@ -756,7 +754,7 @@ impl Model {
     }
 
     fn attached(&self, id: NodeId) -> bool {
-        self.tree.as_ref().map_or(false, |t| t.is_attached(id))
+        self.tree.as_ref().is_some_and(|t| t.is_attached(id))
     }
 
     /// Show the root again when the current directory left the tree.
@@ -841,7 +839,7 @@ impl Model {
     }
 
     pub fn toggle_mark(&mut self, id: NodeId) {
-        let is_root = self.tree.as_ref().map_or(true, |t| t.root == id);
+        let is_root = self.tree.as_ref().is_none_or(|t| t.root == id);
         if id.is_none() || is_root || !self.attached(id) {
             return;
         }
@@ -931,7 +929,9 @@ impl Model {
             format_size(total),
             format_size(free)
         ));
-        out.push_str("# RELISEZ AVANT D'EXÉCUTER. Les suggestions spécifiques (commandes dédiées)\n");
+        out.push_str(
+            "# RELISEZ AVANT D'EXÉCUTER. Les suggestions spécifiques (commandes dédiées)\n",
+        );
         out.push_str("# sont préférables à rm quand elles existent.\n");
         out.push_str("set -eu\n");
         if let Some(tree) = &self.tree {
@@ -982,7 +982,8 @@ impl Model {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| ".".to_string());
         let now = now_unix();
-        let name = Path::new(&dir).join(format!("disk-explorer-plan-{}.sh", fmt_datetime_file(now)));
+        let name =
+            Path::new(&dir).join(format!("disk-explorer-plan-{}.sh", fmt_datetime_file(now)));
         let mut f = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -998,7 +999,10 @@ impl Model {
             return;
         }
         if self.read_only {
-            self.set_status("Mode lecture seule (--read-only) : suppression interdite", true);
+            self.set_status(
+                "Mode lecture seule (--read-only) : suppression interdite",
+                true,
+            );
             return;
         }
         let Some(tree) = &self.tree else { return };
@@ -1031,7 +1035,9 @@ impl Model {
         let mut errs: Vec<String> = Vec::new();
         for id in nodes {
             let (path_bytes, is_dir) = match &self.tree {
-                Some(t) if id != t.root && t.is_attached(id) => (t.path_bytes(id), t.node(id).is_dir()),
+                Some(t) if id != t.root && t.is_attached(id) => {
+                    (t.path_bytes(id), t.node(id).is_dir())
+                }
                 Some(_) => {
                     errs.push("élément hors de l'arbre analysé, suppression refusée".to_string());
                     continue;
@@ -1070,7 +1076,12 @@ impl Model {
             self.set_status(&format!("{} élément(s) supprimé(s)", removed), false);
         } else {
             self.set_status(
-                &format!("{} supprimé(s), {} erreur(s) : {}", removed, errs.len(), errs[0]),
+                &format!(
+                    "{} supprimé(s), {} erreur(s) : {}",
+                    removed,
+                    errs.len(),
+                    errs[0]
+                ),
                 true,
             );
         }
@@ -1129,7 +1140,10 @@ impl Model {
         let path_bytes = match &self.tree {
             Some(t) if t.can_graft() => t.path_bytes(self.current),
             Some(_) => {
-                self.set_status("Trop de rescans dans cette session : relancez disk-explorer", true);
+                self.set_status(
+                    "Trop de rescans dans cette session : relancez disk-explorer",
+                    true,
+                );
                 return;
             }
             None => return,
