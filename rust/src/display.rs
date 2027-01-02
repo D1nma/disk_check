@@ -41,7 +41,7 @@ pub struct SummaryData<'a> {
 
 const MAX_LISTED_ERRORS: usize = 10;
 
-fn incomplete_mark(n: &Node) -> &'static str {
+fn incomplete_mark(n: Node) -> &'static str {
     if (n.flags & FLAG_UNREADABLE) != 0 {
         "  ⚠ illisible"
     } else if (n.flags & FLAG_PARTIAL) != 0 {
@@ -466,7 +466,7 @@ pub fn summary_json<W: Write>(w: &mut W, d: &SummaryData<'_>) -> io::Result<()> 
 }
 
 #[inline]
-fn display_size(n: &Node) -> i64 {
+fn display_size(n: Node) -> i64 {
     if !n.is_dir() {
         n.size
     } else {

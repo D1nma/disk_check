@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::sync::Arc;
 
 use crate::display::append_json_string;
 use crate::scanner::{
-    NodeId, Tree, WorkerArena, FLAG_HARDLINK, FLAG_IS_DIR, FLAG_MOUNT_ROOT, FLAG_PARTIAL,
-    FLAG_UNREADABLE,
+    Arena, Dir, DirId, NewNode, NodeId, Numbers, Tree, FLAG_HARDLINK, FLAG_IS_DIR, FLAG_MOUNT_ROOT,
+    FLAG_PARTIAL, FLAG_UNREADABLE,
 };
 use crate::timeutil::now_unix;
 
@@ -74,7 +75,7 @@ pub fn write_ncdu<W: Write>(w: W, tree: &Tree, mut meta: Meta) -> io::Result<()>
 
     if root.is_dir() {
         // Iterative traversal matching Go's ncduWriter.writeChildren
-        let mut stack: Vec<NodeId> = vec![root.first_child];
+        let mut stack: Vec<NodeId> = vec![tree.first_child(tree.root)];
         while let Some(next_child) = stack.last_mut() {
             let cid = *next_child;
             if cid.is_none() {
@@ -83,7 +84,7 @@ pub fn write_ncdu<W: Write>(w: W, tree: &Tree, mut meta: Meta) -> io::Result<()>
                 continue;
             }
             let cnode = tree.node(cid);
-            *next_child = cnode.next_sibling;
+            *next_child = tree.next_sibling(cid);
 
             line.clear();
             line.extend_from_slice(b",\n");
@@ -93,7 +94,7 @@ pub fn write_ncdu<W: Write>(w: W, tree: &Tree, mut meta: Meta) -> io::Result<()>
             append_info(&mut line, tree, cid, false, &mut last_dev);
             bw.write_all(&line)?;
             if cnode.is_dir() {
-                stack.push(cnode.first_child);
+                stack.push(tree.first_child(cid));
             }
         }
     }
@@ -750,7 +751,7 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
     sc.mark_complete();
     sc.expect_byte(b',', "répertoire racine")?;
 
-    let mut arena = WorkerArena::new();
+    let mut arena = Arena::new(Arc::new(Numbers::default()));
     let mut seen: HashSet<(u64, u64)> = HashSet::new();
 
     // Read root entry
@@ -766,34 +767,30 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
     let root_info = read_info_obj(&mut sc)?;
     sc.mark_complete();
     root_info.check(true)?;
-    let root_id = arena.alloc_node(
-        0,
-        root_info.name.as_bytes(),
-        NodeId::NONE,
-        root_is_dir,
-        root_info.mtime,
-    );
-    if root_info.read_error {
-        arena.nodes[root_id.idx()].flags |= FLAG_UNREADABLE;
-    }
-
-    if !root_is_dir {
-        arena.nodes[root_id.idx()].size = root_info.dsize;
-        arena.nodes[root_id.idx()].file_count = 1;
+    let root_dir = if root_is_dir {
+        arena.push_dir(new_dir(root_info.dsize))
     } else {
-        arena.nodes[root_id.idx()].own_size = root_info.dsize;
-        struct DirFrame {
-            node: NodeId,
-            dev: u64,
-            first_child: NodeId,
-            last_child: NodeId,
-        }
-        let mut stack = vec![DirFrame {
-            node: root_id,
-            dev: root_info.dev.unwrap_or(0),
-            first_child: NodeId::NONE,
-            last_child: NodeId::NONE,
-        }];
+        DirId::NONE
+    };
+    let mut flags = if root_is_dir { FLAG_IS_DIR } else { 0 };
+    if root_info.read_error {
+        flags |= FLAG_UNREADABLE;
+    }
+    let root_id = arena.push(
+        DirId::NONE,
+        &NewNode {
+            name: root_info.name.as_bytes(),
+            dir: root_dir,
+            size: root_info.dsize,
+            mod_time: root_info.mtime,
+            flags,
+        },
+    );
+    arena.end_children();
+
+    if root_is_dir {
+        arena.dir_mut(root_dir).node = root_id;
+        let mut stack = vec![DirFrame::new(root_dir, root_info.dev.unwrap_or(0))];
 
         while let Some(top) = stack.last_mut() {
             match sc.skip_ws()? {
@@ -801,8 +798,16 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
                     sc.next_byte()?;
                     sc.mark_complete();
                     let frame = stack.pop().unwrap();
-                    arena.nodes[frame.node.idx()].first_child = frame.first_child;
-                    aggregate_dir_in_arena(&mut arena, frame.node);
+                    let partial = frame.store(&mut arena);
+                    if let Some(parent) = stack.last_mut() {
+                        // Its own entry is the last one of its parent.
+                        let own = parent.children.last_mut().unwrap();
+                        if partial {
+                            own.flags |= FLAG_PARTIAL;
+                        }
+                    } else if partial {
+                        arena.dir_mut(root_dir).flags |= FLAG_PARTIAL;
+                    }
                 }
                 Some(b',') => {
                     sc.next_byte()?;
@@ -843,42 +848,26 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
                         continue;
                     }
 
-                    let parent_id = top.node;
                     let parent_dev = top.dev;
                     let dev = info.dev.unwrap_or(parent_dev);
-                    let cid =
-                        arena.alloc_node(0, info.name.as_bytes(), parent_id, is_dir, info.mtime);
-                    if info.read_error {
-                        arena.nodes[cid.idx()].flags |= FLAG_UNREADABLE;
-                    }
-                    if top.first_child.is_none() {
-                        top.first_child = cid;
-                    } else {
-                        arena.nodes[top.last_child.idx()].next_sibling = cid;
-                    }
-                    top.last_child = cid;
-
+                    let mut flags = if info.read_error { FLAG_UNREADABLE } else { 0 };
+                    let mut size = info.dsize;
+                    let mut dir = DirId::NONE;
                     if is_dir {
-                        arena.nodes[cid.idx()].own_size = info.dsize;
+                        flags |= FLAG_IS_DIR;
                         if dev != parent_dev {
-                            arena.nodes[cid.idx()].flags |= FLAG_MOUNT_ROOT;
+                            flags |= FLAG_MOUNT_ROOT;
                         }
-                        stack.push(DirFrame {
-                            node: cid,
-                            dev,
-                            first_child: NodeId::NONE,
-                            last_child: NodeId::NONE,
-                        });
-                    } else {
-                        let mut sz = info.dsize;
-                        arena.nodes[cid.idx()].file_count = 1;
-                        if info.hlnkc || info.nlink > 1 {
-                            arena.nodes[cid.idx()].flags |= FLAG_HARDLINK;
-                            if info.ino != 0 && !seen.insert((dev, info.ino)) {
-                                sz = 0;
-                            }
+                        dir = arena.push_dir(new_dir(info.dsize));
+                    } else if info.hlnkc || info.nlink > 1 {
+                        flags |= FLAG_HARDLINK;
+                        if info.ino != 0 && !seen.insert((dev, info.ino)) {
+                            size = 0;
                         }
-                        arena.nodes[cid.idx()].size = sz;
+                    }
+                    top.add(info.name.as_bytes(), dir, size, info.mtime, flags);
+                    if is_dir {
+                        stack.push(DirFrame::new(dir, dev));
                     }
                 }
                 Some(_) => {
@@ -912,42 +901,102 @@ pub fn read_ncdu<R: Read>(r: R) -> Result<(Tree, Meta), NcduError> {
         ));
     }
 
-    Ok((
-        Tree {
-            arenas: vec![arena],
-            root: root_id,
-        },
-        meta,
-    ))
+    Ok((Tree::build(vec![arena], root_id), meta))
 }
 
-fn aggregate_dir_in_arena(arena: &mut WorkerArena, id: NodeId) {
-    let mut size = 0i64;
-    let mut files = 0i64;
-    let mut dirs = 0i64;
-    let mut partial = false;
-    let mut cur = arena.nodes[id.idx()].first_child;
-    while !cur.is_none() {
-        let c = arena.nodes[cur.idx()];
+fn new_dir(own_size: i64) -> Dir {
+    Dir {
+        node: NodeId::NONE,
+        first_child: NodeId::NONE,
+        own_size,
+        size: own_size,
+        file_count: 0,
+        dir_count: 0,
+        flags: 0,
+    }
+}
+
+struct Child {
+    name_len: usize,
+    dir: DirId,
+    size: i64,
+    mod_time: i64,
+    flags: u8,
+}
+
+/// An open directory of the export. The tree stores children in a row, but the
+/// export has whole subtrees between them: they wait here until it is closed.
+struct DirFrame {
+    dir: DirId,
+    dev: u64,
+    children: Vec<Child>,
+    names: Vec<u8>,
+}
+
+impl DirFrame {
+    fn new(dir: DirId, dev: u64) -> Self {
+        Self {
+            dir,
+            dev,
+            children: Vec::new(),
+            names: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, name: &[u8], dir: DirId, size: i64, mod_time: i64, flags: u8) {
+        self.names.extend_from_slice(name);
+        self.children.push(Child {
+            name_len: name.len(),
+            dir,
+            size,
+            mod_time,
+            flags,
+        });
+    }
+
+    /// Store the children and the totals. Returns whether part of the
+    /// directory could not be read.
+    fn store(self, arena: &mut Arena) -> bool {
+        let mut first_child = NodeId::NONE;
+        let mut names = self.names.as_slice();
         // Saturating: a crafted export can carry dsize values near
         // i64::MAX; wrapping would silently corrupt the aggregated totals.
-        size = size.saturating_add(c.size);
-        if (c.flags & FLAG_IS_DIR) != 0 {
-            files += c.file_count as i64;
-            dirs += 1 + c.dir_count as i64;
-        } else {
-            files += 1;
+        let (mut size, mut files, mut dirs) = (0i64, 0i64, 0i64);
+        let mut partial = false;
+        for c in &self.children {
+            let (name, rest) = names.split_at(c.name_len);
+            names = rest;
+            let id = arena.push(
+                self.dir,
+                &NewNode {
+                    name,
+                    dir: c.dir,
+                    size: c.size,
+                    mod_time: c.mod_time,
+                    flags: c.flags,
+                },
+            );
+            if first_child.is_none() {
+                first_child = id;
+            }
+            if c.flags & FLAG_IS_DIR != 0 {
+                let d = arena.dir_mut(c.dir);
+                d.node = id;
+                size = size.saturating_add(d.size);
+                files += d.file_count as i64;
+                dirs += 1 + d.dir_count as i64;
+            } else {
+                size = size.saturating_add(c.size);
+                files += 1;
+            }
+            partial |= c.flags & (FLAG_UNREADABLE | FLAG_PARTIAL) != 0;
         }
-        if (c.flags & (FLAG_UNREADABLE | FLAG_PARTIAL)) != 0 {
-            partial = true;
-        }
-        cur = c.next_sibling;
-    }
-    let n = &mut arena.nodes[id.idx()];
-    n.size = n.own_size.saturating_add(size);
-    n.file_count = files as i32;
-    n.dir_count = dirs as i32;
-    if partial {
-        n.flags |= FLAG_PARTIAL;
+        arena.end_children();
+        let d = arena.dir_mut(self.dir);
+        d.first_child = first_child;
+        d.size = d.own_size.saturating_add(size);
+        d.file_count = files as i32;
+        d.dir_count = dirs as i32;
+        partial
     }
 }

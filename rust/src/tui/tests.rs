@@ -451,17 +451,16 @@ fn tui_rescan_keeps_marks_on_live_nodes() {
 }
 
 #[test]
-fn tui_rescan_stops_before_node_ids_overflow() {
-    let d = tree_with_dir_a("arenas");
+fn tui_rescans_are_not_limited() {
+    let d = tree_with_dir_a("rescans");
     let mut m = scanned_model(&d, false, None);
-    let mut refused = false;
-    for _ in 0..130 {
+    let size = m.tree.as_ref().unwrap().node(m.current).size;
+    for _ in 0..200 {
         keys(&mut m, "r");
-        refused |= m.status_err;
+        assert!(!m.status_err, "{}", m.status);
     }
-    assert!(refused);
-    assert!(m.tree.as_ref().unwrap().arenas.len() <= 127);
     assert_eq!(m.entries.len(), 2);
+    assert_eq!(m.tree.as_ref().unwrap().node(m.current).size, size);
     let _ = fs::remove_dir_all(&d);
 }
 
@@ -515,7 +514,7 @@ fn update_file_removed_on_exit_without_install() {
     fs::write(&unread, b"x").unwrap();
     m.update_state = UpdateState::Ready;
     m.update_file = ready.to_string_lossy().into_owned();
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = super::channel();
     // Download finished but the loop never handled its message.
     let file = unread.to_string_lossy().into_owned();
     assert!(tx
@@ -584,7 +583,7 @@ fn update_download_is_killed_on_exit() {
         let _ = c.read(&mut buf);
         let _ = closed_tx.send(());
     });
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = super::channel();
     let dl = super::Download::start(base, "v9.9.9".into(), d.clone(), tx);
     started.recv_timeout(Duration::from_secs(5)).unwrap();
     super::discard_update(&m, &rx, Some(dl));

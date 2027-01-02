@@ -159,6 +159,7 @@ git push origin v1.2.3
 - musl: static, for Alpine, older glibc and everything else.
 - `--update` reads the version inside the system's `libc.so.6` (the loader alone proves nothing: gcompat installs one on Alpine), then runs the verified glibc binary with `-version` before installing it. Any doubt means musl; a bad checksum is always an error.
 - `--ssh` from a released glibc build sends the musl binary, since the host's libc is unknown.
+- The tree (`rust/src/tree.rs`) stores an entry in 14 bytes plus its name: children are consecutive records in 256 KiB chunks, so there is no sibling or name pointer. Directory totals are in separate `Dir` records, and rare values (files over 2 TiB, dates out of 1970-2106, names over 255 bytes) in a side map. Measure any change with `benchmarks/compare_tui.py`: `ncdu -o /dev/null` keeps no tree, so its memory proves nothing.
 - musl keeps its default allocator: mimalloc was slower and used 6 times the memory (`scripts/bench-rust.py`, 204k entries).
 
 **Go → Rust migration** (`docs/rust-migration.md`): the Go binary is a bridge that replaces itself with Rust when `SHA256SUMS` lists `disk-explorer-rust-switch`, and keeps `<exe>.go-backup` for `--rollback`. Both versions read and write the same snapshots: names are quoted like Go's `strconv.Quote`, never with Rust's `{:?}`.

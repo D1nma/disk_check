@@ -227,8 +227,9 @@ impl Model {
                 if !self.current.is_none() {
                     let cur = tree.node(self.current);
                     let mut parts = vec![format_size(cur.size)];
-                    if !cur.parent.is_none() {
-                        let par = tree.node(cur.parent);
+                    let parent = tree.parent(self.current);
+                    if !parent.is_none() {
+                        let par = tree.node(parent);
                         if par.size > 0 {
                             parts.push(format!("{}% du parent", cur.size * 100 / par.size));
                         }
@@ -744,7 +745,7 @@ pub fn relative_to(tree: &crate::scanner::Tree, base: NodeId, mut n: NodeId) -> 
     let mut parts: Vec<String> = Vec::new();
     while !n.is_none() && n != base {
         parts.push(String::from_utf8_lossy(tree.name_bytes(n)).into_owned());
-        n = tree.node(n).parent;
+        n = tree.parent(n);
     }
     parts.reverse();
     parts.join("/")
